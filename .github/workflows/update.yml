@@ -40,7 +40,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 150 # the first backfill downloads ~2,500 files at a polite pace
     steps:
+      # Always the latest main, not the commit the run was queued at: an earlier run may have saved data since.
       - uses: actions/checkout@v4
+        with:
+          ref: main
 
       - uses: actions/setup-python@v5
         with:
@@ -64,7 +67,9 @@ jobs:
           if git diff --cached --quiet; then echo "no new data"; exit 0; fi
           git commit -q -m "data: $(date +'%Y-%m-%d %H:%M') IST"
           for attempt in 1 2 3; do
-            if git pull -q --rebase && git push -q; then exit 0; fi
+            # Day files never clash (one file per date). The only shared file, the holiday list, is just a
+            # cache of days with no trading, so on a clash keep this run's copy (-X theirs).
+            if git pull -q --rebase -X theirs origin main && git push -q origin HEAD:main; then exit 0; fi
             if [ -d .git/rebase-merge ] || [ -d .git/rebase-apply ]; then git rebase --abort; fi
             sleep $((attempt * 5))
           done
