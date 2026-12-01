@@ -33,7 +33,7 @@ PRDDMMYY.zip                         day in store/daily/              40/40/20 r
 inputs/fundamentals.csv (optional promoter holding) ─────────────────►
 ```
 
-`.github/workflows/update.yml` runs at 19:37 and 22:07 IST every weekday (plus an 08:07 IST catch-up). Each run:
+`.github/workflows/update.yml` runs at 16:30, 19:37 and 22:07 IST every weekday (plus an 08:07 IST catch-up). NSE usually publishes the day's files around 18:00–19:00, so the 16:30 run only finds new data on days NSE is early. Each run:
 
 1. **Fetch:** downloads any trading day not yet in `store/daily/`. It also backfills missing older days
    in the 5-year window, newest first, up to 300 per scheduled run.

@@ -9,7 +9,9 @@ name: update
 
 on:
   schedule:
-    # NSE's files are usually out by ~19:00 IST. 19:37 and 22:07 IST Mon–Fri, plus 08:07 IST Tue–Sat as a catch-up.
+    # NSE's files are usually out by ~18:00-19:00 IST. 16:30 IST (picks up the day when NSE publishes early),
+    # 19:37 and 22:07 IST Mon–Fri, plus 08:07 IST Tue–Sat as a catch-up. Times are UTC (IST = UTC + 5:30).
+    - cron: "0 11 * * 1-5"
     - cron: "7 14 * * 1-5"
     - cron: "37 16 * * 1-5"
     - cron: "37 2 * * 2-6"
