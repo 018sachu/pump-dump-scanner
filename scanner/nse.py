@@ -36,7 +36,11 @@ EQUITY_SERIES = ("EQ", "BE", "BZ", "SM", "ST")
 # NSE's files are ASCII, but a few old ones contain stray non-UTF-8 bytes in company names.
 # latin-1 accepts every byte, so those files still parse instead of failing the whole day.
 CSV_ENCODING = "latin-1"
-COLUMNS = ["symbol", "series", "close", "high", "low", "deliv_pct", "mcap_cr", "band"]
+COLUMNS = ["symbol", "series", "close", "high", "low", "deliv_pct", "mcap_cr", "band",
+           "prev_close", "volume", "turnover_lacs", "trades"]
+# Columns added in v2 (from sec_bhavdata_full). Day files saved before v2 don't have them yet;
+# `fetch_nse.py --upgrade` re-downloads just the bhavdata for those days and fills them in.
+BHAV_EXTRA = ["prev_close", "volume", "turnover_lacs", "trades"]
 
 
 def _clean(df: pd.DataFrame) -> pd.DataFrame:
@@ -71,8 +75,12 @@ def bhavdata_date(data: bytes) -> date | None:
 
 
 def parse_bhavdata(data: bytes) -> pd.DataFrame:
-    """sec_bhavdata_full CSV -> symbol, series, close, high, low, deliv_pct (equity series only)."""
-    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True, encoding=CSV_ENCODING))
+    """sec_bhavdata_full CSV -> symbol, series, close, high, low, deliv_pct, prev_close, volume,
+    turnover_lacs, trades (equity series only).
+
+    prev_close is NSE's previous close *adjusted for corporate actions*: on a split/bonus ex-date it
+    differs from the stock's actual last close, which is how build.py adjusts old prices."""
+    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True, encoding=CSV_ENCODING, on_bad_lines="skip"))
     out = pd.DataFrame({
         "symbol": df[_col(df, "SYMBOL")].str.upper(),
         "series": df[_col(df, "SERIES")].str.upper(),
@@ -80,6 +88,10 @@ def parse_bhavdata(data: bytes) -> pd.DataFrame:
         "high": _num(df[_col(df, "HIGH_PRICE")]),
         "low": _num(df[_col(df, "LOW_PRICE")]),
         "deliv_pct": _num(df[_col(df, "DELIV_PER")]),   # "-" for trade-for-trade rows -> NaN
+        "prev_close": _num(df[_col(df, "PREV_CLOSE")]),
+        "volume": _num(df[_col(df, "TTL_TRD_QNTY")]),
+        "turnover_lacs": _num(df[_col(df, "TURNOVER_LACS")]),
+        "trades": _num(df[_col(df, "NO_OF_TRADES")]),
     })
     out = out[out["series"].isin(EQUITY_SERIES) & out["close"].notna()]
     return out.reset_index(drop=True)
@@ -87,7 +99,7 @@ def parse_bhavdata(data: bytes) -> pd.DataFrame:
 
 def parse_mcap(data: bytes) -> pd.DataFrame:
     """mcapDDMMYYYY.csv -> symbol, series, name, mcap_cr."""
-    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True, encoding=CSV_ENCODING))
+    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True, encoding=CSV_ENCODING, on_bad_lines="skip"))
     out = pd.DataFrame({
         "symbol": df[_col(df, "Symbol")].str.upper(),
         "series": df[_col(df, "Series")].str.upper(),
@@ -99,7 +111,7 @@ def parse_mcap(data: bytes) -> pd.DataFrame:
 
 def parse_bandhits(data: bytes) -> pd.DataFrame:
     """bhDDMMYYYY.csv -> symbol, series, name, band ('H' upper circuit / 'L' lower circuit)."""
-    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True, encoding=CSV_ENCODING, index_col=False))
+    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True, encoding=CSV_ENCODING, index_col=False, on_bad_lines="skip"))
     out = pd.DataFrame({
         "symbol": df[_col(df, "SYMBOL")].str.upper(),
         "series": df[_col(df, "SERIES")].str.upper(),
@@ -135,6 +147,22 @@ def combine_day(bhav: pd.DataFrame, bandhits: pd.DataFrame | None, mcap: pd.Data
     return day[COLUMNS].drop_duplicates(keys).sort_values(keys).reset_index(drop=True)
 
 
+def needs_upgrade(d: date, root: Path = None) -> bool:
+    """True if a stored day predates the v2 columns (volume, adjusted previous close...)."""
+    with gzip.open(day_path(d, root or DAILY), "rt") as fh:
+        return "volume" not in fh.readline()
+
+
+def upgrade_day(d: date, bhav: pd.DataFrame, root: Path = None) -> int:
+    """Add the v2 bhavdata columns to an already stored day. Returns rows matched."""
+    root = root or DAILY
+    old = read_day(d, root).drop(columns=[c for c in BHAV_EXTRA if c in COLUMNS], errors="ignore")
+    keys = ["symbol", "series"]
+    new = old.merge(bhav[keys + BHAV_EXTRA].drop_duplicates(keys), on=keys, how="left")
+    write_day(d, new[COLUMNS], root)
+    return int(new["volume"].notna().sum())
+
+
 def names_from(*frames: pd.DataFrame | None) -> dict:
     out = {}
     for f in frames:
@@ -154,6 +182,10 @@ def day_path(d: date, root: Path = DAILY) -> Path:
 def write_day(d: date, df: pd.DataFrame, root: Path = DAILY) -> Path:
     p = day_path(d, root)
     p.parent.mkdir(parents=True, exist_ok=True)
+    df = df.copy()
+    for c in ("volume", "trades"):  # whole numbers: no ".00" in the file
+        if c in df:
+            df[c] = pd.to_numeric(df[c], errors="coerce").round().astype("Int64")
     text = df.to_csv(index=False, float_format="%.2f", lineterminator="\n")
     # mtime=0 so the same data always gives the same bytes (no noise in git)
     with open(p, "wb") as fh, gzip.GzipFile(fileobj=fh, mode="wb", mtime=0, filename="") as gz:
@@ -165,13 +197,22 @@ def stored_days(root: Path = DAILY) -> list[date]:
     return sorted(date.fromisoformat(p.name[:10]) for p in root.glob("*/*.csv.gz"))
 
 
+def read_day(d: date, root: Path = DAILY) -> pd.DataFrame:
+    f = pd.read_csv(day_path(d, root), dtype={"symbol": str, "series": str, "band": str},
+                    keep_default_na=False, na_values=[""])
+    for c in COLUMNS:  # day files saved before v2 lack the newer columns
+        if c not in f:
+            f[c] = float("nan")
+    f["band"] = f["band"].fillna("")
+    return f[COLUMNS]
+
+
 def load_days(start: date, end: date, root: Path = DAILY) -> pd.DataFrame:
     """All stored days in [start, end] as one DataFrame with a `date` column."""
     frames = []
     for d in stored_days(root):
         if start <= d <= end:
-            f = pd.read_csv(day_path(d, root), dtype={"symbol": str, "series": str, "band": str},
-                            keep_default_na=False, na_values=[""])
+            f = read_day(d, root)
             f["date"] = pd.Timestamp(d)
             frames.append(f)
     if not frames:

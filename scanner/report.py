@@ -17,7 +17,9 @@ def write_structured_excel(results: list, out_path: str, global_mcap_start=None,
     h_font = Font(bold=True, color="FFFFFF")
     RISK_FILLS = {"CRITICAL": "F4A6A6", "HIGH": "FBD9A0", "MEDIUM": "FFF3B0", "LOW": "C6E8C6"}
     
-    sorted_results = sorted([r for r in results if r.get('risk_score') is not None], key=lambda x: x['risk_score'], reverse=True)
+    sorted_results = sorted([r for r in results if r.get('risk_score') is not None], key=lambda x: x.get('rank', 0))
+    for r in sorted_results:
+        r.setdefault("why_text", "\n".join(f"• {x['text']}" for x in r.get("reasons", [])[:4]))
     
     # --- Summary Sheet ---
     ws_summary = wb.active
@@ -28,24 +30,25 @@ def write_structured_excel(results: list, out_path: str, global_mcap_start=None,
         ws_summary.cell(1, 1, scan_period).font = Font(bold=True, italic=True)
         
     summary_cols = [
-        ("Symbol", "symbol", 14), ("Company", "company", 25), 
-        ("Risk Score", "risk_score", 12), ("Risk Level", "risk_label", 12),
-        ("Summary", "summary_text", 75), ("Last Close", "last_close", 12), 
+        ("Rank", "rank", 7), ("Symbol", "symbol", 14), ("Company", "company", 25),
+        ("Risk Score", "risk_score", 11), ("Risk Level", "risk_label", 11),
+        ("Why flagged", "why_text", 75), ("Change", "change.status", 14),
+        ("Pump & Dump pts", "factors.pump_dump", 10), ("Circuits pts", "factors.circuits", 10),
+        ("Volume & Delivery pts", "factors.volume", 10), ("Mcap Swing pts", "factors.mcap", 10),
+        ("Size & Surveillance pts", "factors.size", 10), ("Promoter pts", "factors.promoter", 10),
+        ("Series", "series", 8), ("Last Close", "last_close", 12),
         ("Current Mcap (Cr)", "current_mcap_cr", 15),
-        ("5Y Mcap High", "mcap_analysis.overall_peak_mcap", 14), 
-        ("5Y Mcap Low", "mcap_analysis.overall_trough_mcap", 14),
-        ("Mcap Variation %", "mcap_analysis.mcap_var_pct", 16),
-        ("5Y High", "price_analysis.overall_high", 12), 
-        ("5Y High Date", "price_analysis.overall_high_date", 14),
-        ("5Y Low", "price_analysis.overall_low", 12),
-        ("5Y Low Date", "price_analysis.overall_low_date", 14),
-        ("5Y High/Low % Var", "price_analysis.overall_var_pct", 16), 
-        ("5Y Total Circuits", "circuit_analysis.total", 15),
+        ("Circuits (12M)", "circuit_analysis.last_12m", 12), ("Circuits (5Y)", "circuit_analysis.total", 12),
+        ("Longest Streak", "circuit_analysis.max_streak", 12),
+        ("Peak Multiple", "pump_dump.multiple", 12), ("Fall From Peak %", "pump_dump.drop_pct", 14),
+        ("Volume Spike Days (12M)", "volume_detail.volume_spike_days_12m", 14),
+        ("Mcap High", "mcap_analysis.overall_peak_mcap", 14),
+        ("Mcap Low", "mcap_analysis.overall_trough_mcap", 14),
+        ("5Y High (adj.)", "price_analysis.overall_high", 12),
+        ("5Y Low (adj.)", "price_analysis.overall_low", 12),
         ("Latest Yr Avg Delivery %", "delivery_analysis.latest_year_avg", 20),
         ("Promoter Holding %", "promoter_holding", 16),
-        ("Series", "series", 8), ("Circuits (1Y)", "circuits_1y", 12),
-    ]
-    
+    ]    
     header_row = 2
     for c, (label, _, w) in enumerate(summary_cols, 1): 
         ws_summary.cell(header_row, c, label).fill = h_fill
@@ -71,7 +74,7 @@ def write_structured_excel(results: list, out_path: str, global_mcap_start=None,
             cell = ws_summary.cell(r_idx, c_idx, val)
             if fill and key in ("risk_score", "risk_label"): 
                 cell.fill = fill
-            if key == "summary_text": 
+            if key == "why_text":
                 cell.alignment = Alignment(wrap_text=True, vertical="top")
                 
         ws_summary.row_dimensions[r_idx].height = 60
@@ -322,7 +325,7 @@ def write_structured_excel(results: list, out_path: str, global_mcap_start=None,
     for sheet in wb:
         if sheet.title == "_ChartData": continue
         if sheet.title == "Summary": 
-            sheet.column_dimensions['E'].width = 75
+            sheet.column_dimensions['F'].width = 75
         else:
             start = first_data_row.get(sheet.title, 1)
             for col in sheet.iter_cols(min_row=start):

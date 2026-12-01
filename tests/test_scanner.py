@@ -12,11 +12,12 @@ import pytest
 from openpyxl import load_workbook
 
 from scanner import nse
-from scanner.analysis import analyze_all, analyze_circuits, compute_risk_score, load_fundamentals, one_row_per_day
-from scanner.config import DEFAULTS
+from scanner.analysis import (adjust_prices, analyze_all, factor_circuits, factor_pump_dump, factor_size,
+                              factor_volume, load_fundamentals, one_row_per_day)
+from scanner.config import load_config
 
 FX = Path(__file__).parent / "fixtures"
-CFG = dict(DEFAULTS)
+CFG = load_config()
 
 
 # ── parsing real NSE layouts ────────────────────────────────────────────
@@ -81,40 +82,91 @@ def _calendar(n, start=date(2024, 1, 1)):
     return out
 
 
-def _panel(days, bands=None, mcap=True, symbol="ABC"):
+def _panel(days, closes=None, bands=None, symbol="ABC", series="EQ", volume=None, deliv=50.0, mcap=True):
     bands = bands or {}
-    return pd.DataFrame([{
-        "symbol": symbol, "series": "EQ", "close": 10 + i, "high": 11 + i, "low": 9 + i,
-        "deliv_pct": 50.0, "mcap_cr": (100 + i) if mcap else float("nan"),
-        "band": bands.get(i, ""), "date": d} for i, d in enumerate(days)])
+    closes = closes if closes is not None else [10 + i * 0.01 for i in range(len(days))]
+    rows = []
+    for i, d in enumerate(days):
+        c = closes[i]
+        rows.append({"symbol": symbol, "series": series, "close": c, "high": c * 1.01, "low": c * 0.99,
+                     "deliv_pct": deliv(i) if callable(deliv) else deliv,
+                     "mcap_cr": c * 10 if mcap else float("nan"), "band": bands.get(i, ""),
+                     "prev_close": closes[i - 1] if i else float("nan"),
+                     "volume": volume(i) if callable(volume) else (volume if volume is not None else 1000),
+                     "turnover_lacs": 1.0, "trades": 10, "date": d})
+    return pd.DataFrame(rows)
+
+
+def test_split_adjustment_uses_nse_adjusted_prev_close():
+    days = _calendar(6)
+    g = _panel(days, closes=[100, 102, 104, 52, 53, 54])     # 1:1 bonus on day 3
+    g.loc[3, "prev_close"] = 52.0                            # NSE reports yesterday's close halved
+    a = adjust_prices(g)
+    assert list(a["adj_close"].round(2)) == [50, 51, 52, 52, 53, 54]
+    pts, det, _ = factor_pump_dump(a, days[-1], 25, CFG)
+    assert det == {} or det["drop_pct"] < 5                  # no fake 50% crash
+
+
+def test_pump_and_dump_shape_scores_and_explains():
+    days = _calendar(200)
+    closes = [10.0] * 60 + [10 + i * 0.5 for i in range(60)] + [40 - i * 0.3 for i in range(80)]  # 4x up, then -60%
+    g = adjust_prices(_panel(days, closes=closes))
+    pts, det, reasons = factor_pump_dump(g, days[-1], 25, CFG)
+    assert pts == pytest.approx(25, abs=0.5)
+    assert det["multiple"] > 3 and det["drop_pct"] > 50
+    assert "then fell" in reasons[0][1]
+    flat = adjust_prices(_panel(days, closes=[10.0] * 200))
+    assert factor_pump_dump(flat, days[-1], 25, CFG)[0] == 0
 
 
 def test_circuit_streak_counts_consecutive_trading_days_only():
     days = _calendar(30)
     g = _panel(days, bands={3: "H", 4: "H", 5: "H", 7: "H", 8: "L"})
-    res = analyze_circuits(g, {d: i for i, d in enumerate(days)})
-    assert (res["total"], res["upper"], res["lower"]) == (5, 4, 1)
-    assert res["max_streak"] == 3 and res["max_streak_type"] == "Upper"
+    pts, det, reasons = factor_circuits(g, days[-1], {d: i for i, d in enumerate(days)}, 25, CFG)
+    assert (det["total"], det["upper"], det["lower"]) == (5, 4, 1)
+    assert det["max_streak"] == 3 and det["max_streak_type"] == "Upper"
+    assert det["last_12m"] == 5 and pts > 0
+    assert any("3 upper circuits in a row" in t for _, t in reasons)
 
 
 def test_streak_not_broken_by_holiday():
-    # Market calendar skips a holiday: hits on the days either side are consecutive trading days.
     days = _calendar(10)
     market = [d for i, d in enumerate(days) if i != 4]          # day 4 was a holiday
     g = _panel(market, bands={3: "H", 4: "H"})                  # positions 3 and 4 straddle the holiday
-    res = analyze_circuits(g, {d: i for i, d in enumerate(market)})
-    assert res["max_streak"] == 2
+    _, det, _ = factor_circuits(g, market[-1], {d: i for i, d in enumerate(market)}, 25, CFG)
+    assert det["max_streak"] == 2
 
 
-def test_risk_score_bands():
-    full = compute_risk_score({"overall_peak_mcap": 600, "overall_trough_mcap": 100},
-                              {"total": 100, "max_streak": 4}, 85, CFG)
-    assert full["risk_score"] == 100 and full["risk_label"] == "CRITICAL"
-    none = compute_risk_score({"error": "x"}, {"error": "x"}, None, CFG)
-    assert none["risk_score"] == 0 and none["risk_label"] == "LOW"
-    half = compute_risk_score({"overall_peak_mcap": 350, "overall_trough_mcap": 100},
-                              {"total": 50, "max_streak": 2}, 75, CFG)
-    assert half["risk_score"] == 50 and half["risk_label"] == "HIGH"
+def test_old_circuits_count_less_than_recent_ones():
+    days = _calendar(800)
+    idx = {d: i for i, d in enumerate(days)}
+    old = _panel(days, bands={i: "H" for i in range(0, 40, 2)})          # 20 circuits ~3 years ago
+    new = _panel(days, bands={i: "H" for i in range(700, 740, 2)})       # 20 circuits in the last year
+    assert factor_circuits(new, days[-1], idx, 25, CFG)[0] > factor_circuits(old, days[-1], idx, 25, CFG)[0]
+
+
+def test_volume_spikes_and_low_delivery_rallies():
+    days = _calendar(300)
+    spikes = set(range(250, 290, 4))                                     # 10 spike days in the last year
+    closes, c = [], 10.0
+    for i in range(300):
+        c *= 1.06 if i in spikes else 1.0
+        closes.append(c)
+    g = adjust_prices(_panel(days, closes=closes, volume=lambda i: 20000 if i in spikes else 1000,
+                             deliv=lambda i: 10.0 if i in spikes else 60.0))
+    pts, det, reasons = factor_volume(g, days[-1], 20, CFG)
+    assert det["volume_spike_days_12m"] == 10
+    assert det["delivery_on_up_days"] == 10.0 and det["delivery_usual"] == 60.0
+    assert pts == pytest.approx(20, abs=0.1)
+    assert len(reasons) == 2
+    no_volume = adjust_prices(_panel(days, volume=float("nan")))
+    assert factor_volume(no_volume, days[-1], 20, CFG)[0] == 0
+
+
+def test_size_and_surveillance():
+    pts, _, reasons = factor_size("BE", 80.0, 5.0, 10)
+    assert pts == 10 and len(reasons) == 3
+    assert factor_size("EQ", 50000.0, 2500.0, 10)[0] == 0
 
 
 def test_one_row_per_day_prefers_eq_series():
@@ -124,19 +176,38 @@ def test_one_row_per_day_prefers_eq_series():
     assert one_row_per_day(p)["close"].tolist() == [2]
 
 
+def _market(n_stocks=100, n_days=300):
+    days = _calendar(n_days)
+    frames = []
+    for k in range(n_stocks):
+        bands = {i: "H" for i in range(n_days - 2 * k - 1, n_days, 2)} if k < 30 else {}
+        frames.append(_panel(days, symbol=f"S{k:03d}", bands=bands))
+    return days, pd.concat(frames, ignore_index=True)
+
+
+def test_levels_are_relative_with_minimum_scores():
+    days, panel = _market()
+    results, meta = analyze_all(panel, {}, {}, CFG, detail=False)
+    by = {lv: [r for r in results if r["risk_label"] == lv] for lv in ("CRITICAL", "HIGH", "MEDIUM", "LOW")}
+    assert len(results) == 100 and [r["rank"] for r in sorted(results, key=lambda r: r["rank"])] == list(range(1, 101))
+    assert len(by["CRITICAL"]) <= 2 and len(by["CRITICAL"]) + len(by["HIGH"]) <= 10
+    assert all(r["risk_score"] >= CFG["levels"]["critical_min_score"] for r in by["CRITICAL"])
+    assert all(r["risk_score"] < CFG["levels"]["medium_min_score"] or r["rank"] > 30 for r in by["LOW"])
+    top = min(results, key=lambda r: r["rank"])
+    assert top["symbol"] == "S029" and top["reasons"]                     # most circuits ranks first
+
+
 def test_analyze_all_skips_inactive_and_short_history():
     days = _calendar(80)
     active = _panel(days, bands={10: "H", 11: "H"})
-    gone = _panel(days[:40], symbol="OLD")                       # stopped trading long ago
-    young = _panel(days[-20:], symbol="NEW")                     # only 20 days of history
+    gone = _panel(days[:40], symbol="OLD")
+    young = _panel(days[-20:], symbol="NEW")
     results, meta = analyze_all(pd.concat([active, gone, young]), {"ABC": "Abc Ltd"}, {"ABC": 72.0}, CFG)
     by = {r["symbol"]: r for r in results}
-    assert set(by) == {"ABC", "NEW"}
-    assert "error" in by["NEW"]
+    assert set(by) == {"ABC", "NEW"} and "error" in by["NEW"]
     abc = by["ABC"]
-    assert abc["company"] == "Abc Ltd" and abc["promoter_score"] == 10
+    assert abc["company"] == "Abc Ltd" and abc["factors"]["promoter"] == 5
     assert abc["circuit_analysis"]["max_streak"] == 2
-    assert abc["mcap_analysis"]["current_mcap_cr"] == 179                # latest day, not max
     assert meta["as_of"] == str(days[-1].date())
 
 
@@ -146,29 +217,43 @@ def test_fundamentals_symbol_normalisation(tmp_path):
     assert load_fundamentals(p) == {"ABC": 74.5}
 
 
+def test_upgrade_adds_volume_to_old_day_files(tmp_path):
+    d = date(2026, 11, 30)
+    old = nse.parse_bhavdata((FX / "sec_bhavdata_full_30112026.csv").read_bytes())
+    v1 = old.assign(band="", mcap_cr=float("nan"))[["symbol", "series", "close", "high", "low", "deliv_pct", "mcap_cr", "band"]]
+    nse.write_day(d, v1, root=tmp_path)                                   # a file saved before v2
+    assert nse.needs_upgrade(d, tmp_path)
+    assert pd.isna(nse.read_day(d, tmp_path)["volume"]).all()
+    n = nse.upgrade_day(d, old, root=tmp_path)
+    assert n == 5 and not nse.needs_upgrade(d, tmp_path)
+    back = nse.read_day(d, tmp_path).set_index("symbol")
+    assert back.loc["20MICRONS", "volume"] == 43393 and back.loc["20MICRONS", "prev_close"] == 178.83
+
+
 # ── full build ──────────────────────────────────────────────────────────
 
-def test_build_writes_site_data_and_excel(tmp_path, monkeypatch):
+def test_build_writes_site_data_changes_and_excel(tmp_path, monkeypatch):
     import build
     store = tmp_path / "daily"
-    days = _calendar(80)
-    panel = pd.concat([_panel(days, bands={5: "H", 6: "H", 7: "H"}), _panel(days, symbol="M&M")])
+    days, panel = _market(n_stocks=60, n_days=120)
+    panel = pd.concat([panel, _panel(days, symbol="M&M")])
     for d, g in panel.groupby("date"):
         nse.write_day(d.date(), g.drop(columns="date"), root=store)
-    monkeypatch.setattr(nse, "DAILY", store)
     monkeypatch.setattr(nse.stored_days, "__defaults__", (store,))
     monkeypatch.setattr(nse.load_days, "__defaults__", (store,))
-    monkeypatch.setattr(nse, "NAMES", tmp_path / "names.json")
+    monkeypatch.setattr(nse.read_day, "__defaults__", (store,))
     monkeypatch.setattr(nse.load_names, "__defaults__", (tmp_path / "names.json",))
     monkeypatch.setattr(build, "API", tmp_path / "api")
+    monkeypatch.setattr(build, "SCORES", tmp_path / "scores")
     monkeypatch.setattr(build, "FUNDAMENTALS", tmp_path / "none.csv")
     assert build.main() == 0
     api = tmp_path / "api"
     scores = json.loads((api / "scores.json").read_text())
-    assert [s["symbol"] for s in scores][0] == "ABC"                     # higher score first
-    assert (api / "stocks" / "M_M.json").exists()                        # safe file name for M&M
+    assert scores[0]["rank"] == 1 and scores[0]["reasons"]
+    assert (api / "stocks" / "M_M.json").exists()
     meta = json.loads((api / "meta.json").read_text())
-    assert meta["stocks"] == 2 and meta["as_of"] == str(days[-1].date())
+    assert meta["stocks"] == 61 and meta["compared_with"] == str(days[-2].date())
+    assert len(list((tmp_path / "scores").glob("*.csv.gz"))) == 2          # yesterday (computed) + today
     wb = load_workbook(api / "exports" / "pump_dump_report.xlsx")
-    assert wb["Summary"].cell(3, 1).value == "ABC"
-    assert (api / "exports" / "scores.csv").read_text().startswith("symbol,")
+    assert wb["Summary"].cell(3, 2).value == scores[0]["symbol"]
+    assert (api / "exports" / "scores.csv").read_text().startswith("rank,symbol,")

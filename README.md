@@ -15,8 +15,9 @@ circuits (price-band hits) and very high promoter holding. Built only from NSE's
 
 | | |
 |---|---|
-| **Scanner** | Every NSE equity (EQ, BE, BZ, SM, ST), scored 0–100 and labelled CRITICAL / HIGH / MEDIUM / LOW. Filter by level, Mcap, series; search; sort by any column. |
-| **Stock page** | Score breakdown, 5-year weekly price chart with circuit weeks marked, market-cap chart, yearly high/low, yearly Mcap peak/trough, yearly delivery %, latest circuits. |
+| **Today** | The top suspects as cards with plain-English reasons and a 1-year sparkline, plus the stocks newly flagged since the previous update. |
+| **All stocks** | Every NSE equity (EQ, BE, BZ, SM, ST), ranked. Filter by risk level, signal (pump & dump, circuits, volume, micro-cap, surveillance, SME, changed), market cap and series. Download the filtered list as CSV. |
+| **Stock page** | Verdict and rank, why it's flagged, score breakdown, split-adjusted price chart with circuit weeks and volume, market-cap chart, detailed yearly numbers. |
 | **Excel report** | The same workbook the old desktop scanner produced (Summary, Mcap with charts, Circuits, High Low, Delivery…), rebuilt every evening. |
 | **Data** | CSV and JSON of everything, for your own analysis. |
 
@@ -43,17 +44,29 @@ inputs/fundamentals.csv (optional promoter holding) ─────────�
 
 ### The score
 
-| Part | Max | Rule (thresholds in `config.json`) |
-|---|---|---|
-| Mcap swing | 40 | `(peak − trough) ÷ trough`. A 500% swing earns the full 40; less earns proportionally less. |
-| Circuits | 40 | 20 × min(circuits ÷ 100, 1) **+** 20 × min(longest streak ÷ 4, 1). A streak is same-direction circuits on *consecutive trading days*. |
-| Promoter holding | 20 | over 80% → 20 · 70–80% → 10 · under 70% or unknown → 0 |
+Each stock gets up to 100 points from six warning signs. Weights and thresholds are in `config.json`.
 
-Levels: **CRITICAL** ≥ 70 · **HIGH** ≥ 45 · **MEDIUM** ≥ 25 · **LOW** < 25.
+| Factor | Points | What it looks for |
+|---|---|---|
+| Pump & dump shape | 25 | Price multiplied within ~6 months (full credit at 3x) and then fell (full at −50%). A run-up that hasn't crashed yet earns half. |
+| Circuits | 25 | Recency-weighted count of upper/lower circuits, plus the longest run of same-direction circuits on consecutive trading days. |
+| Volume & delivery | 20 | Days with volume 5x+ the stock's 120-day median, and rallies (+5% days) where delivery % is far below the stock's usual. |
+| Market-cap swing | 10 | 2-year market-cap high vs low (full credit at a 500% swing). |
+| Size & surveillance | 10 | Micro-cap (< ₹100 / 500 / 1,000 Cr), penny price (< ₹10 / 20), trade-for-trade (BE/BZ), SME platform (SM/ST). |
+| Promoter holding | 10 | over 80% → 10 · 70–80% → 5 (needs `inputs/fundamentals.csv`). |
+
+**Recent behaviour counts more:** the last 12 months count fully, 1–2 years ago half, and older events a quarter.
+**Prices are adjusted for splits and bonuses** using NSE's adjusted previous close, so a 1:10 split isn't read as a crash.
+**Every stock gets plain-English reasons**, for example "Price rose 3.1x in ~4 months to a peak in Jun 2026, then fell 62%"
+or "17 upper circuits in a row (Jan 2026)".
+
+**Risk levels are relative**, so the list stays focused: the top 2% of stocks are **CRITICAL** (minimum score 40),
+the next 8% **HIGH** (25+), the next 20% **MEDIUM** (12+), and the rest **LOW**. Each day's ranking is saved in
+`store/scores/`, and the site shows which stocks are newly flagged since the previous update.
 
 ### Data coverage
 
-* **Prices, delivery %, circuits:** the full 5 years. NSE's files go back well before that.
+* **Prices, volume, delivery %, circuits:** the full 5 years. NSE's files go back well before that.
 * **Market cap:** NSE added the daily Mcap file to its PR zip in early 2024, so Mcap swings are measured from then
   on. The window grows by one day every trading day.
 * **Promoter holding:** not published in a daily NSE file. Add `inputs/fundamentals.csv`
@@ -105,6 +118,8 @@ pump-dump-scanner/
 │   └── config.py           settings loader (config.json + optional config.local.json)
 ├── site/                   the website: plain HTML/CSS/JS + TradingView Lightweight Charts
 ├── store/daily/YYYY/       one gzipped CSV per trading day (committed by the update job)
+├── store/scores/           each day's ranking (last 60), for "newly flagged"
+├── scripts/save_store.sh   commits store/ from the update job
 ├── inputs/                 optional files you add (fundamentals.csv)
 ├── tests/                  unit tests on slices of real NSE files
 └── .github/workflows/      update.yml (daily), tests.yml
@@ -113,7 +128,6 @@ pump-dump-scanner/
 ## Limitations
 
 * A high score is not evidence of manipulation. Real news, results, re-ratings and low free float create the same patterns.
-* Prices aren't adjusted for splits and bonuses. That only affects the displayed price range, which isn't scored.
 * NSE only. BSE-only stocks aren't covered.
 * NSE occasionally changes its archive addresses. If downloads start failing, update the paths at the top of
   `fetch_nse.py`.

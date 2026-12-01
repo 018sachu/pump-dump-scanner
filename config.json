@@ -1,14 +1,36 @@
 {
-  "_lookback_years": "How many years of history to download and analyse.",
+  "_about": "Scanner settings. Keys starting with _ are comments. See README 'The score' for what each factor measures.",
+
   "lookback_years": 5,
-  "_min_trading_days": "Stocks with fewer trading days in the window are skipped.",
   "min_trading_days": 60,
-  "_mcap_var_threshold_pct": "Mcap swing (peak vs trough, %) that earns the full 40 Mcap points; less earns proportionally less.",
+
+  "_weights": "Points per factor (should add up to 100).",
+  "weights": {"pump_dump": 25, "circuits": 25, "volume": 20, "mcap": 10, "size": 10, "promoter": 10},
+
+  "_pump_full_multiple": "Pump & dump: a rise of this many times within ~6 months earns the full pump credit (half the factor without a later crash).",
+  "pump_full_multiple": 3.0,
+  "_dump_full_drop": "Pump & dump: a fall of this share from the peak earns the full dump credit.",
+  "dump_full_drop": 0.5,
+
+  "_circuits_full_weighted": "Circuits: recency-weighted circuit count for full 'count' credit (last 12 months x1, 1-2 years x0.5, older x0.25).",
+  "circuits_full_weighted": 30,
+  "_streak_full": "Circuits: recency-weighted longest same-direction streak for full 'streak' credit.",
+  "streak_full": 5,
+
+  "_volume_spike_multiple": "Volume: a day counts as a spike at this multiple of the stock's 120-day median volume.",
+  "volume_spike_multiple": 5,
+  "_volume_spikes_full": "Volume: recency-weighted number of spike days for full credit.",
+  "volume_spikes_full": 8,
+  "_delivery_gap_full": "Delivery: percentage points by which delivery on big up-days (+5%) is below usual, for full credit.",
+  "delivery_gap_full": 25,
+
+  "_mcap_var_threshold_pct": "Market cap: swing (peak vs trough over 2 years, %) for full credit.",
   "mcap_var_threshold_pct": 500,
-  "_circuit_total_full": "Circuit hits in the window for the full 20 'total hits' points.",
-  "circuit_total_full": 100,
-  "_circuit_streak_full": "Longest run of same-direction circuits on consecutive trading days for the full 20 'streak' points.",
-  "circuit_streak_full": 4,
-  "_excel_chart_top": "The Excel report draws a yearly-Mcap chart for this many top-scoring stocks.",
+
+  "_levels": "Relative risk levels: share of stocks (%) in each level from the top of the ranking, each with a minimum score.",
+  "levels": {"critical_top_pct": 2, "high_next_pct": 8, "medium_next_pct": 20,
+             "critical_min_score": 40, "high_min_score": 25, "medium_min_score": 12},
+
+  "_excel_chart_top": "The Excel report draws a yearly-Mcap chart for this many top-ranked stocks.",
   "excel_chart_top": 50
 }
