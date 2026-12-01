@@ -14,17 +14,10 @@ jobs:
           UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
           get() { for h in https://nsearchives.nseindia.in https://nsearchives.nseindia.com; do
                     code=$(curl -s -m 60 -A "$UA" -e https://www.nseindia.com/ -o "$2" -w '%{http_code}' "$h$1"); echo "$code $h$1 $(stat -c%s "$2" 2>/dev/null)"; [ "$code" = 200 ] && return 0; done; return 1; }
-          for d in 301126 271126 040121 031221 010623; do
-            echo "=================== PR$d"
-            if get /archives/equities/bhavcopy/pr/PR$d.zip pr.zip; then
-              unzip -l pr.zip
-              mkdir -p x && rm -rf x/* && unzip -q -o pr.zip -d x
-              for f in x/*; do case "$(basename "$f" | tr A-Z a-z)" in bh*|mcap*|pr*|pd*) echo "---- $f ($(wc -l < "$f") lines)"; head -4 "$f"; esac; done
-              echo "---- band-hit flag values:"; cat x/[Bb][Hh]*.csv 2>/dev/null | cut -d, -f4- | sort | uniq -c | head
-              echo "---- mcap series values:"; cat x/[Mm][Cc][Aa][Pp]*.csv 2>/dev/null | cut -d, -f3 | sort | uniq -c | sort -rn | head -12
-            fi
+          for d in 011223 010324 010724 010824 020924 011024 041124 021224 020125 030325 020625; do
+            if get /archives/equities/bhavcopy/pr/PR$d.zip pr.zip >/dev/null; then echo "PR$d mcap: $(unzip -l pr.zip | grep -io 'mcap[0-9]*.csv' || echo NONE)"; else echo "PR$d: download failed"; fi
           done
-          for d in 30112026 04012021; do
+          for d in; do
             echo "=================== sec_bhavdata_full_$d"
             if get /products/content/sec_bhavdata_full_$d.csv b.csv; then head -4 b.csv; wc -l b.csv; cut -d, -f2 b.csv | sort | uniq -c | sort -rn | head -12; fi
           done
