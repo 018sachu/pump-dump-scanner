@@ -1,0 +1,14 @@
+{
+  "_lookback_years": "How many years of history to download and analyse.",
+  "lookback_years": 5,
+  "_min_trading_days": "Stocks with fewer trading days in the window are skipped.",
+  "min_trading_days": 60,
+  "_mcap_var_threshold_pct": "Mcap swing (peak vs trough, %) that earns the full 40 Mcap points; less earns proportionally less.",
+  "mcap_var_threshold_pct": 500,
+  "_circuit_total_full": "Circuit hits in the window for the full 20 'total hits' points.",
+  "circuit_total_full": 100,
+  "_circuit_streak_full": "Longest run of same-direction circuits on consecutive trading days for the full 20 'streak' points.",
+  "circuit_streak_full": 4,
+  "_excel_chart_top": "The Excel report draws a yearly-Mcap chart for this many top-scoring stocks.",
+  "excel_chart_top": 50
+}

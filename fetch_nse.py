@@ -1,0 +1,160 @@
+"""
+Download NSE's daily files and save each trading day to store/daily/.
+
+    python fetch_nse.py                       # recent days not saved yet (last 7 calendar days)
+    python fetch_nse.py --backfill            # also earlier days in the lookback window (config.json),
+                                              # newest first, at most --max-days per run
+    python fetch_nse.py --date 2026-11-27     # one day
+    python fetch_nse.py --from 2026-11-01 --to 2026-11-27
+
+Days already saved, weekends, and days known to have had no trading (store/no_trading_days.json)
+are skipped, so it is safe to run as often as you like.
+
+NOTE: NSE rejects requests that don't look like a browser and moves its archives from time to time.
+If downloads start failing, open the NSE "All Reports" page, copy the link of a PR zip or
+sec_bhavdata_full file, and update the paths below.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import time
+import urllib.error
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
+
+from scanner import nse
+from scanner.config import load_config
+
+HOSTS = ["https://nsearchives.nseindia.in", "https://nsearchives.nseindia.com"]
+BHAV_PATH = "/products/content/sec_bhavdata_full_{dmy}.csv"
+PR_PATH = "/archives/equities/bhavcopy/pr/PR{dmy6}.zip"
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+    "Accept": "*/*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.nseindia.com/all-reports",
+}
+NO_TRADING = nse.STORE / "no_trading_days.json"
+IST = timezone(timedelta(hours=5, minutes=30))
+PAUSE = 0.4  # seconds between requests, to be polite to NSE
+
+
+def today_ist() -> date:
+    return datetime.now(IST).date()
+
+
+def get(path: str, kind: str) -> tuple[bytes | None, str]:
+    """Try each NSE host; return (data, status). Rejects HTML error pages served with 200."""
+    status = ""
+    for host in HOSTS:
+        req = urllib.request.Request(host + path, headers=HEADERS)
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                data = r.read()
+        except urllib.error.HTTPError as e:
+            status = f"HTTP {e.code}"
+            continue
+        except Exception as e:  # network error, timeout
+            status = f"error: {e}"
+            continue
+        finally:
+            time.sleep(PAUSE)
+        if kind == "zip" and data[:2] != b"PK":
+            status = "not a zip"
+        elif kind == "csv" and (len(data) < 500 or data.lstrip()[:1] == b"<"):
+            status = "not a csv"
+        else:
+            return data, "ok"
+    return None, status
+
+
+def load_no_trading() -> set[str]:
+    try:
+        return set(json.loads(NO_TRADING.read_text()))
+    except Exception:
+        return set()
+
+
+def save_no_trading(days: set[str]) -> None:
+    NO_TRADING.parent.mkdir(parents=True, exist_ok=True)
+    NO_TRADING.write_text(json.dumps(sorted(days), indent=0))
+
+
+def fetch_day(d: date, no_trading: set[str], today: date) -> str:
+    """Download and store one day. Returns a short status for the log."""
+    bhav_raw, st = get(BHAV_PATH.format(dmy=d.strftime("%d%m%Y")), "csv")
+    if bhav_raw is None:
+        if st == "HTTP 404" and (today - d).days > 3:
+            no_trading.add(d.isoformat())  # a holiday: don't ask again
+            return "no trading (holiday)"
+        return f"bhavdata not available ({st})"
+    real = nse.bhavdata_date(bhav_raw)
+    if real != d:
+        # NSE re-serves the previous day's file on holidays: not a trading day.
+        if (today - d).days > 0:
+            no_trading.add(d.isoformat())
+        return f"no trading (file is for {real})"
+    pr_raw, pr_st = get(PR_PATH.format(dmy6=d.strftime("%d%m%y")), "zip")
+    if pr_raw is None and (today - d).days <= 3:
+        return f"PR zip not out yet ({pr_st}); will retry"
+    bandhits = mcap = None
+    if pr_raw is not None:
+        try:
+            bandhits, mcap = nse.read_pr_zip(pr_raw)
+        except Exception as e:
+            pr_st = f"bad PR zip: {e}"
+    bhav = nse.parse_bhavdata(bhav_raw)
+    day = nse.combine_day(bhav, bandhits, mcap)
+    nse.write_day(d, day)
+    nse.update_names(nse.names_from(mcap, bandhits))
+    return (f"ok: {len(day)} stocks, {int(day['mcap_cr'].notna().sum())} with Mcap, "
+            f"{int((day['band'] != '').sum())} circuit hits" + ("" if pr_raw is not None else f" (no PR zip: {pr_st})"))
+
+
+def candidate_days(start: date, end: date, no_trading: set[str]) -> list[date]:
+    have = set(nse.stored_days())
+    out, d = [], end
+    while d >= start:
+        if d.weekday() < 5 and d not in have and d.isoformat() not in no_trading:
+            out.append(d)
+        d -= timedelta(days=1)
+    return out  # newest first
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--date", type=date.fromisoformat)
+    ap.add_argument("--from", dest="start", type=date.fromisoformat)
+    ap.add_argument("--to", dest="end", type=date.fromisoformat)
+    ap.add_argument("--backfill", action="store_true", help="also fill the whole lookback window")
+    ap.add_argument("--max-days", type=int, default=400, help="most days to download in one run (default 400)")
+    args = ap.parse_args()
+
+    cfg = load_config()
+    today = today_ist()
+    no_trading = load_no_trading()
+    if args.date:
+        start = end = args.date
+    elif args.start or args.end:
+        start, end = args.start or args.end, args.end or today
+    elif args.backfill:
+        start, end = today - timedelta(days=int(cfg["lookback_years"] * 365.25) + 7), today
+    else:
+        start, end = today - timedelta(days=7), today
+
+    days = candidate_days(start, end, no_trading)
+    print(f"{len(days)} day(s) to fetch between {start} and {end}"
+          + (f"; doing the newest {args.max_days} this run" if len(days) > args.max_days else ""))
+    for d in days[: args.max_days]:
+        try:
+            print(f"{d}: {fetch_day(d, no_trading, today)}", flush=True)
+        except Exception as e:  # one bad file shouldn't stop the rest
+            print(f"{d}: FAILED {e}", flush=True)
+    save_no_trading(no_trading)
+    print(f"store now has {len(nse.stored_days())} trading days")
+
+
+if __name__ == "__main__":
+    main()
