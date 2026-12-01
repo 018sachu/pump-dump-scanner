@@ -6,6 +6,8 @@ Download NSE's daily files and save each trading day to store/daily/.
                                               # newest first, at most --max-days per run
     python fetch_nse.py --date 2026-11-27     # one day
     python fetch_nse.py --from 2026-11-01 --to 2026-11-27
+    python fetch_nse.py --upgrade 400         # add volume / adjusted prev close to up to 400 days saved
+                                              # before those columns existed (newest first)
 
 Days already saved, weekends, and days known to have had no trading (store/no_trading_days.json)
 are skipped, so it is safe to run as often as you like.
@@ -113,6 +115,24 @@ def fetch_day(d: date, no_trading: set[str], today: date) -> str:
             f"{int((day['band'] != '').sum())} circuit hits" + ("" if pr_raw is not None else f" (no PR zip: {pr_st})"))
 
 
+def upgrade_days(limit: int) -> None:
+    """Re-download just the bhavdata for stored days that predate the v2 columns."""
+    todo = [d for d in reversed(nse.stored_days()) if nse.needs_upgrade(d)]
+    if not todo:
+        return
+    print(f"upgrade: {len(todo)} stored day(s) lack volume/adjusted prices; doing {min(limit, len(todo))} now")
+    for d in todo[:limit]:
+        raw, st = get(BHAV_PATH.format(dmy=d.strftime("%d%m%Y")), "csv")
+        if raw is None or nse.bhavdata_date(raw) != d:
+            print(f"{d}: upgrade skipped ({st if raw is None else 'file is for another day'})", flush=True)
+            continue
+        try:
+            n = nse.upgrade_day(d, nse.parse_bhavdata(raw))
+            print(f"{d}: upgraded ({n} stocks with volume)", flush=True)
+        except Exception as e:
+            print(f"{d}: upgrade FAILED {e}", flush=True)
+
+
 def candidate_days(start: date, end: date, no_trading: set[str]) -> list[date]:
     have = set(nse.stored_days())
     out, d = [], end
@@ -130,6 +150,8 @@ def main() -> None:
     ap.add_argument("--to", dest="end", type=date.fromisoformat)
     ap.add_argument("--backfill", action="store_true", help="also fill the whole lookback window")
     ap.add_argument("--max-days", type=int, default=400, help="most days to download in one run (default 400)")
+    ap.add_argument("--upgrade", type=int, default=0, metavar="N",
+                    help="also add volume/adjusted prices to up to N days stored before v2")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -153,6 +175,8 @@ def main() -> None:
         except Exception as e:  # one bad file shouldn't stop the rest
             print(f"{d}: FAILED {e}", flush=True)
     save_no_trading(no_trading)
+    if args.upgrade:
+        upgrade_days(args.upgrade)
     print(f"store now has {len(nse.stored_days())} trading days")
 
 

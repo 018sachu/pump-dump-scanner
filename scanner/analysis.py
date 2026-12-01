@@ -1,44 +1,295 @@
-"""Per-stock analysis and the 40/40/20 risk score, computed from the daily store."""
+"""Per-stock analysis, the six-factor risk score and plain-English reasons.
+
+Score (0-100), weights in config.json ("weights"):
+
+    pump_dump   25  price multiplied within ~6 months, then crashed (or is still at the peak)
+    circuits    25  recency-weighted circuit count + longest recent same-direction streak
+    volume      20  volume spikes vs the stock's own normal + rallies on unusually low delivery %
+    mcap        10  market-cap swing over the last 2 years
+    size        10  micro-cap, penny price, SME platform, trade-for-trade / surveillance series
+    promoter    10  promoter holding (only with inputs/fundamentals.csv)
+
+Recent behaviour counts more: events in the last 12 months count fully, 1-2 years ago half,
+older a quarter. Risk levels are relative: the top ~2% of stocks are CRITICAL, the next ~8% HIGH,
+the next ~20% MEDIUM, each with a minimum score (config.json "levels").
+"""
 from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 SERIES_PRIORITY = {"EQ": 0, "BE": 1, "BZ": 2, "SM": 3, "ST": 4}
+FACTORS = ["pump_dump", "circuits", "volume", "mcap", "size", "promoter"]
+FACTOR_LABELS = {"pump_dump": "Pump & dump shape", "circuits": "Circuits", "volume": "Volume & delivery",
+                 "mcap": "Market-cap swing", "size": "Size & surveillance", "promoter": "Promoter holding"}
+LEVELS = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
 
 
 # ═══════════════════════════════════════════════════════════════════════
-#  SCORING (unchanged rules from the desktop version, thresholds in config.json)
+#  HELPERS
 # ═══════════════════════════════════════════════════════════════════════
-def compute_risk_score(mcap: dict, circ: dict, promoter_pct: float | None, cfg: dict) -> dict:
-    mcap_score = circ_score = promoter_score = 0.0
+def _d(ts) -> str:
+    return str(pd.Timestamp(ts).date())
 
-    # Mcap variation: proportional, full 40 at the threshold.
-    if mcap and not mcap.get("error"):
-        peak, trough = mcap.get("overall_peak_mcap"), mcap.get("overall_trough_mcap")
-        thr = cfg["mcap_var_threshold_pct"]
-        if peak is not None and trough and trough > 0 and thr > 0:
-            var_pct = (peak - trough) / trough * 100
-            mcap_score = max(0.0, min(40.0, var_pct / thr * 40.0))
 
-    # Circuits: 20 for total hits + 20 for the longest streak, each proportional.
-    if circ and not circ.get("error"):
-        total_c = min(20.0, circ.get("total", 0) / cfg["circuit_total_full"] * 20.0)
-        streak_c = min(20.0, circ.get("max_streak", 0) / cfg["circuit_streak_full"] * 20.0)
-        circ_score = max(0.0, min(40.0, total_c + streak_c))
+def _month(ts) -> str:
+    return pd.Timestamp(ts).strftime("%b %Y")
 
-    # Promoter holding: >80% -> 20, 70-80% -> 10, else / unknown -> 0.
-    if promoter_pct is not None:
-        promoter_score = 20.0 if promoter_pct > 80 else 10.0 if promoter_pct >= 70 else 0.0
 
-    total = round(mcap_score + circ_score + promoter_score, 1)
-    label = "CRITICAL" if total >= 70 else "HIGH" if total >= 45 else "MEDIUM" if total >= 25 else "LOW"
-    summary = (f"Score: {total}/100 ({label}). Mcap Var: {round(mcap_score)}/40, "
-               f"Circuits: {round(circ_score)}/40, Promoter Holding: {round(promoter_score)}/20.")
-    return {"risk_score": total, "risk_label": label, "summary_text": summary,
-            "mcap_score": round(mcap_score, 1), "circuit_score": round(circ_score, 1),
-            "promoter_score": promoter_score}
+def _cr(v: float) -> str:
+    return f"₹{v:,.0f} Cr" if v >= 10 else f"₹{v:,.1f} Cr"
+
+
+def _clip01(x: float) -> float:
+    return float(min(1.0, max(0.0, x))) if x == x else 0.0
+
+
+def recency_weight(age_days) -> np.ndarray | float:
+    """1 for the last 12 months, 0.5 for 1-2 years ago, 0.25 before that."""
+    a = np.asarray(age_days, dtype=float)
+    w = np.where(a <= 365, 1.0, np.where(a <= 730, 0.5, 0.25))
+    return w if w.ndim else float(w)
+
+
+def one_row_per_day(panel: pd.DataFrame) -> pd.DataFrame:
+    """If a symbol traded in two series on one day (rare), keep the main one."""
+    p = panel.assign(_prio=panel["series"].map(SERIES_PRIORITY).fillna(9))
+    p = p.sort_values(["symbol", "date", "_prio"]).drop_duplicates(["symbol", "date"])
+    return p.drop(columns="_prio").reset_index(drop=True)
+
+
+def adjust_prices(g: pd.DataFrame) -> pd.DataFrame:
+    """Split/bonus-adjusted close/high/low (adj_*), using NSE's adjusted previous close.
+
+    On an ex-date NSE reports prev_close already adjusted (e.g. halved for a 1:1 bonus), so
+    prev_close / yesterday's close is the adjustment factor for every earlier day."""
+    g = g.copy()
+    f = (g["prev_close"] / g["close"].shift(1)).astype(float)
+    f = f.where((f - 1).abs() > 0.02).fillna(1.0)          # only real corporate actions
+    f = f.where((f > 0.01) & (f < 100), 1.0)               # ignore garbage
+    # factor for day i = product of factors of all later days
+    adj = f[::-1].cumprod()[::-1].shift(-1).fillna(1.0).to_numpy()
+    for c in ("close", "high", "low"):
+        g[f"adj_{c}"] = g[c] * adj
+    g["adj_factor"] = adj
+    return g
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  FACTORS  (each returns points 0..max, details, and reasons [(points, text)])
+# ═══════════════════════════════════════════════════════════════════════
+def factor_pump_dump(g: pd.DataFrame, asof: pd.Timestamp, w: float, cfg: dict) -> tuple[float, dict, list]:
+    c = g["adj_close"].to_numpy(dtype=float)
+    if len(c) < 40:
+        return 0.0, {}, []
+    lo = pd.Series(c).rolling(126, min_periods=20).min().to_numpy()
+    runup = c / lo
+    fwd_min = np.minimum.accumulate(c[::-1])[::-1]
+    dd = 1 - fwd_min / c
+    full = cfg["pump_full_multiple"]
+    pump = np.clip((runup - 1) / (full - 1), 0, 1)
+    dump = np.clip(dd / cfg["dump_full_drop"], 0, 1)
+    age = (asof - g["date"]).dt.days.to_numpy()
+    s = np.nan_to_num(pump * (0.5 + 0.5 * dump) * recency_weight(age))
+    i = int(np.argmax(s))
+    if s[i] <= 0:
+        return 0.0, {}, []
+    start = max(0, i - 125)
+    j = start + int(np.nanargmin(c[start:i + 1]))
+    det = {"multiple": round(float(runup[i]), 2), "from_date": _d(g["date"].iloc[j]),
+           "peak_date": _d(g["date"].iloc[i]), "drop_pct": round(float(dd[i]) * 100, 1),
+           "months": max(1, round((g["date"].iloc[i] - g["date"].iloc[j]).days / 30.4))}
+    pts = w * float(s[i])
+    if runup[i] < 1.5:
+        return pts, det, []
+    text = f"Price rose {runup[i]:.1f}x in ~{det['months']} month{'s' if det['months'] > 1 else ''} to a peak in {_month(g['date'].iloc[i])}"
+    text += f", then fell {dd[i]:.0%}" if dd[i] >= 0.2 else ", and is still near that peak"
+    return pts, det, [(pts, text)]
+
+
+def factor_circuits(g: pd.DataFrame, asof: pd.Timestamp, day_index: dict, w: float, cfg: dict) -> tuple[float, dict, list]:
+    hits = g[g["band"].isin(["H", "L"])]
+    det = {"total": int(len(hits)), "upper": int((hits["band"] == "H").sum()),
+           "lower": int((hits["band"] == "L").sum()), "max_streak": 0, "max_streak_type": "N/A",
+           "first_circuit_date": None, "last_circuit_date": None, "hits": [],
+           "last_12m": 0, "upper_12m": 0, "lower_12m": 0, "recent_streak": 0}
+    if hits.empty:
+        return 0.0, det, []
+    ages = (asof - hits["date"]).dt.days.to_numpy()
+    weighted = float(recency_weight(ages).sum())
+    last = ages <= 365
+    det.update(last_12m=int(last.sum()), upper_12m=int((last & (hits["band"] == "H").to_numpy()).sum()),
+               lower_12m=int((last & (hits["band"] == "L").to_numpy()).sum()),
+               first_circuit_date=_d(hits["date"].iloc[0]), last_circuit_date=_d(hits["date"].iloc[-1]),
+               hits=[[_d(t), f] for t, f in zip(hits["date"], hits["band"])])
+    # streaks: same-direction circuits on consecutive market trading days
+    best = best_w = 0.0
+    best_info = None
+    run, prev_i, prev_f, run_start = 0, None, None, None
+    for ts, flag in zip(hits["date"], hits["band"]):
+        i = day_index[ts]
+        if prev_i is not None and i - prev_i == 1 and flag == prev_f:
+            run += 1
+        else:
+            run, run_start = 1, ts
+        if run > best:
+            best, det["max_streak_type"] = run, "Upper" if flag == "H" else "Lower"
+        rw = run * recency_weight((asof - ts).days)
+        if run >= 2 and rw > best_w:
+            best_w, best_info = rw, (run, flag, run_start, ts)
+        prev_i, prev_f = i, flag
+    det["max_streak"] = int(best)
+    total_pts = (w / 2) * min(1.0, weighted / cfg["circuits_full_weighted"])
+    streak_pts = (w / 2) * min(1.0, best_w / cfg["streak_full"])
+    reasons = []
+    if det["last_12m"]:
+        reasons.append((total_pts, f"{det['last_12m']} circuit{'s' if det['last_12m'] > 1 else ''} in the last 12 months "
+                                   f"({det['upper_12m']} upper, {det['lower_12m']} lower)"))
+    elif det["total"] >= 10:
+        reasons.append((total_pts, f"{det['total']} circuits in the last 5 years, none in the last 12 months"))
+    if best_info and best_info[0] >= 3:
+        n, f, s0, s1 = best_info
+        det["recent_streak"] = int(n)
+        reasons.append((streak_pts, f"{n} {'upper' if f == 'H' else 'lower'} circuits in a row ({_month(s1)})"))
+    return total_pts + streak_pts, det, reasons
+
+
+def factor_volume(g: pd.DataFrame, asof: pd.Timestamp, w: float, cfg: dict) -> tuple[float, dict, list]:
+    det, reasons, vol_pts, del_pts = {}, [], 0.0, 0.0
+    v = g["volume"].astype(float)
+    if v.notna().sum() >= 60:
+        base = v.rolling(120, min_periods=20).median().shift(1)
+        ratio = v / base
+        age = (asof - g["date"]).dt.days
+        spike = (ratio >= cfg["volume_spike_multiple"]) & (age <= 730)
+        val = float(recency_weight(age[spike]).sum()) if spike.any() else 0.0
+        vol_pts = (w / 2) * min(1.0, val / cfg["volume_spikes_full"])
+        n12 = int((spike & (age <= 365)).sum())
+        det["volume_spike_days_12m"] = n12
+        if n12:
+            k = ratio[spike & (age <= 365)].idxmax()
+            det["max_volume_multiple"] = round(float(ratio[k]), 1)
+            reasons.append((vol_pts, f"Volume {cfg['volume_spike_multiple']:.0f}x+ its normal on {n12} day{'s' if n12 > 1 else ''} "
+                                     f"in the last year (up to {ratio[k]:.0f}x in {_month(g['date'][k])})"))
+    d = g["deliv_pct"].astype(float)
+    ret = g["adj_close"].pct_change()
+    recent = (asof - g["date"]).dt.days <= 365
+    up = recent & (ret >= 0.05) & d.notna()
+    if up.sum() >= 5 and d.notna().sum() >= 60:
+        usual, on_up = float(d.median()), float(d[up].median())
+        gap = usual - on_up
+        del_pts = (w / 2) * _clip01(gap / cfg["delivery_gap_full"])
+        det.update(delivery_usual=round(usual, 1), delivery_on_up_days=round(on_up, 1))
+        if gap >= 8:
+            reasons.append((del_pts, f"Rallies on low delivery: {on_up:.0f}% on big up-days vs {usual:.0f}% usually"))
+    return vol_pts + del_pts, det, reasons
+
+
+def factor_mcap(g: pd.DataFrame, asof: pd.Timestamp, w: float, cfg: dict) -> tuple[float, dict, list]:
+    m = g[(g["mcap_cr"].notna()) & ((asof - g["date"]).dt.days <= 730)]
+    if len(m) < 20:
+        return 0.0, {}, []
+    hi, lo = m.loc[m["mcap_cr"].idxmax()], m.loc[m["mcap_cr"].idxmin()]
+    if lo["mcap_cr"] <= 0:
+        return 0.0, {}, []
+    var = (hi["mcap_cr"] - lo["mcap_cr"]) / lo["mcap_cr"]
+    pts = w * _clip01(var / (cfg["mcap_var_threshold_pct"] / 100))
+    det = {"swing_pct_2y": round(var * 100, 1)}
+    reasons = []
+    if var >= 1:
+        reasons.append((pts, f"Market cap swung {var * 100:,.0f}% in 2 years ({_cr(lo['mcap_cr'])} ↔ {_cr(hi['mcap_cr'])})"))
+    return pts, det, reasons
+
+
+def factor_size(series: str, mcap: float | None, price: float, w: float) -> tuple[float, dict, list]:
+    pts, reasons = 0.0, []
+    if mcap is not None and mcap == mcap:
+        p = 5 if mcap < 100 else 3 if mcap < 500 else 1 if mcap < 1000 else 0
+        if p:
+            pts += p
+            reasons.append((p, f"{'Micro' if mcap < 500 else 'Small'}-cap: {_cr(mcap)} market cap"))
+    p = 2 if price < 10 else 1 if price < 20 else 0
+    if p:
+        pts += p
+        reasons.append((p, f"Penny-priced: ₹{price:,.2f}"))
+    if series in ("BE", "BZ"):
+        pts += 3
+        reasons.append((3, f"In the trade-for-trade segment ({series}), an exchange surveillance measure"))
+    elif series in ("SM", "ST"):
+        pts += 2
+        reasons.append((2, f"Listed on the SME platform ({series})"))
+    scale = w / 10
+    return min(w, pts * scale), {}, [(r * scale, t) for r, t in reasons]
+
+
+def factor_promoter(pct: float | None, w: float) -> tuple[float, dict, list]:
+    if pct is None:
+        return 0.0, {}, []
+    pts = w if pct > 80 else w / 2 if pct >= 70 else 0.0
+    return pts, {}, ([(pts, f"Promoters hold {pct:.1f}%, leaving a small free float")] if pts else [])
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  DESCRIPTIVE ANALYSIS (for the stock page and the Excel report)
+# ═══════════════════════════════════════════════════════════════════════
+def analyze_mcap(g: pd.DataFrame) -> dict:
+    m = g.dropna(subset=["mcap_cr"])
+    if len(m) < 20:
+        return {"error": "Not enough Mcap data"}
+    peak, trough, cur = m.loc[m["mcap_cr"].idxmax()], m.loc[m["mcap_cr"].idxmin()], m.iloc[-1]
+    pv, tv, cv = peak["mcap_cr"], trough["mcap_cr"], cur["mcap_cr"]
+    yearly = []
+    for y, yg in m.groupby(m["date"].dt.year):
+        hi, lo = yg.loc[yg["mcap_cr"].idxmax()], yg.loc[yg["mcap_cr"].idxmin()]
+        yearly.append({"year": int(y), "peak_mcap": round(hi["mcap_cr"], 2), "peak_date": _d(hi["date"]),
+                       "trough_mcap": round(lo["mcap_cr"], 2), "trough_date": _d(lo["date"])})
+    return {
+        "current_mcap_cr": round(cv, 2), "current_date": _d(cur["date"]),
+        "overall_peak_mcap": round(pv, 2), "peak_date": _d(peak["date"]),
+        "overall_trough_mcap": round(tv, 2), "trough_date": _d(trough["date"]),
+        "mcap_var_pct": round((pv - tv) / tv * 100, 1) if tv > 0 else 0,
+        "peak_change_pct": round((cv - pv) / pv * 100, 1) if pv > 0 else 0,
+        "trough_change_pct": round((cv - tv) / tv * 100, 1) if tv > 0 else 0,
+        "yearly_mcap": sorted(yearly, key=lambda x: x["year"], reverse=True),
+    }
+
+
+def analyze_price(g: pd.DataFrame) -> dict:
+    """High/low on split- and bonus-adjusted prices."""
+    hi, lo = g.loc[g["adj_high"].idxmax()], g.loc[g["adj_low"].idxmin()]
+    yearly = []
+    for y, yg in g.groupby(g["date"].dt.year):
+        h, l = yg.loc[yg["adj_high"].idxmax()], yg.loc[yg["adj_low"].idxmin()]
+        yearly.append({"year": int(y), "high": round(h["adj_high"], 2), "high_date": _d(h["date"]),
+                       "low": round(l["adj_low"], 2), "low_date": _d(l["date"]),
+                       "var_pct": round((h["adj_high"] - l["adj_low"]) / l["adj_low"] * 100, 1) if l["adj_low"] > 0 else 0})
+    return {"overall_high": round(hi["adj_high"], 2), "overall_high_date": _d(hi["date"]),
+            "overall_low": round(lo["adj_low"], 2), "overall_low_date": _d(lo["date"]),
+            "overall_var_pct": round((hi["adj_high"] - lo["adj_low"]) / lo["adj_low"] * 100, 1) if lo["adj_low"] > 0 else 0,
+            "adjusted": bool((g["adj_factor"] != 1).any()),
+            "yearly_prices": sorted(yearly, key=lambda x: x["year"], reverse=True)}
+
+
+def analyze_delivery(g: pd.DataFrame) -> dict:
+    d = g.dropna(subset=["deliv_pct"])
+    if d.empty:
+        return {"error": "No delivery data", "latest_year_avg": None, "yearly_avg": []}
+    yearly = d.groupby(d["date"].dt.year)["deliv_pct"].mean().round(2)
+    return {"yearly_avg": [{"year": int(y), "avg_deliv_pct": float(a)} for y, a in sorted(yearly.items(), reverse=True)],
+            "latest_year_avg": float(yearly.iloc[-1])}
+
+
+def weekly_chart(g: pd.DataFrame) -> dict:
+    """Weekly points (Friday-ending weeks) for the website charts."""
+    w = g.set_index("date").resample("W-FRI").agg({"adj_close": "last", "mcap_cr": "last", "volume": "sum"})
+    w = w[w["adj_close"].notna()]
+    nz = lambda v, d: None if pd.isna(v) else round(float(v), d)
+    return {"t": [d.strftime("%Y-%m-%d") for d in w.index],
+            "close": [nz(v, 2) for v in w["adj_close"]],
+            "mcap": [nz(v, 1) for v in w["mcap_cr"]],
+            "volume": [None if pd.isna(v) or v == 0 else int(v) for v in w["volume"]]}
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -68,103 +319,67 @@ def load_fundamentals(path: Path) -> dict:
 
 
 # ═══════════════════════════════════════════════════════════════════════
-#  PER-STOCK ANALYSIS
+#  SCORING ONE STOCK / ALL STOCKS
 # ═══════════════════════════════════════════════════════════════════════
-def _d(ts) -> str:
-    return str(pd.Timestamp(ts).date())
+def score_stock(g: pd.DataFrame, asof: pd.Timestamp, day_index: dict, promoter: float | None, cfg: dict) -> dict:
+    W = cfg["weights"]
+    g = adjust_prices(g)
+    series = g["series"].iloc[-1]
+    m_rows = g.dropna(subset=["mcap_cr"])
+    cur_mcap = float(m_rows["mcap_cr"].iloc[-1]) if len(m_rows) and (asof - m_rows["date"].iloc[-1]).days <= 30 else None
+    price = float(g["close"].iloc[-1])
 
+    out = {}
+    out["pump_dump"] = factor_pump_dump(g, asof, W["pump_dump"], cfg)
+    out["circuits"] = factor_circuits(g, asof, day_index, W["circuits"], cfg)
+    out["volume"] = factor_volume(g, asof, W["volume"], cfg)
+    out["mcap"] = factor_mcap(g, asof, W["mcap"], cfg)
+    out["size"] = factor_size(series, cur_mcap, price, W["size"])
+    out["promoter"] = factor_promoter(promoter, W["promoter"])
 
-def one_row_per_day(panel: pd.DataFrame) -> pd.DataFrame:
-    """If a symbol traded in two series on one day (rare), keep the main one."""
-    p = panel.assign(_prio=panel["series"].map(SERIES_PRIORITY).fillna(9))
-    p = p.sort_values(["symbol", "date", "_prio"]).drop_duplicates(["symbol", "date"])
-    return p.drop(columns="_prio").reset_index(drop=True)
-
-
-def analyze_mcap(g: pd.DataFrame) -> dict:
-    m = g.dropna(subset=["mcap_cr"])
-    if len(m) < 20:
-        return {"error": "Not enough Mcap data"}
-    peak = m.loc[m["mcap_cr"].idxmax()]
-    trough = m.loc[m["mcap_cr"].idxmin()]
-    cur = m.iloc[-1]
-    pv, tv, cv = peak["mcap_cr"], trough["mcap_cr"], cur["mcap_cr"]
-    yearly = []
-    for y, yg in m.groupby(m["date"].dt.year):
-        hi, lo = yg.loc[yg["mcap_cr"].idxmax()], yg.loc[yg["mcap_cr"].idxmin()]
-        yearly.append({"year": int(y), "peak_mcap": round(hi["mcap_cr"], 2), "peak_date": _d(hi["date"]),
-                       "trough_mcap": round(lo["mcap_cr"], 2), "trough_date": _d(lo["date"])})
+    factors = {k: round(v[0], 1) for k, v in out.items()}
+    reasons = sorted(((p, k, t) for k, v in out.items() for p, t in v[2]), key=lambda x: -x[0])
+    score = round(sum(v[0] for v in out.values()), 1)
+    circ = out["circuits"][1]
     return {
-        "current_mcap_cr": round(cv, 2), "current_date": _d(cur["date"]),
-        "overall_peak_mcap": round(pv, 2), "peak_date": _d(peak["date"]),
-        "overall_trough_mcap": round(tv, 2), "trough_date": _d(trough["date"]),
-        "mcap_var_pct": round((pv - tv) / tv * 100, 1) if tv > 0 else 0,
-        "peak_change_pct": round((cv - pv) / pv * 100, 1) if pv > 0 else 0,
-        "trough_change_pct": round((cv - tv) / tv * 100, 1) if tv > 0 else 0,
-        "yearly_mcap": sorted(yearly, key=lambda x: x["year"], reverse=True),
+        "series": series, "last_close": round(price, 2), "current_mcap_cr": None if cur_mcap is None else round(cur_mcap, 2),
+        "risk_score": score, "factors": factors,
+        "reasons": [{"factor": k, "points": round(p, 1), "text": t} for p, k, t in reasons],
+        "pump_dump": out["pump_dump"][1], "volume_detail": out["volume"][1],
+        "circuit_analysis": circ,
+        "g": g,  # kept for the descriptive analysis; removed before output
     }
 
 
-def analyze_circuits(g: pd.DataFrame, day_index: dict) -> dict:
-    """Totals and the longest run of same-direction circuits on consecutive *market* trading days."""
-    hits = g[g["band"].isin(["H", "L"])]
-    res = {"total": int(len(hits)), "upper": int((hits["band"] == "H").sum()),
-           "lower": int((hits["band"] == "L").sum()), "max_streak": 0, "max_streak_type": "N/A",
-           "first_circuit_date": None, "last_circuit_date": None, "hits": []}
-    if hits.empty:
-        return res
-    best, best_type, cur, prev_i, prev_f = 0, None, 0, None, None
-    for ts, flag in zip(hits["date"], hits["band"]):
-        i = day_index[ts]
-        cur = cur + 1 if (prev_i is not None and i - prev_i == 1 and flag == prev_f) else 1
-        if cur > best:
-            best, best_type = cur, flag
-        prev_i, prev_f = i, flag
-    res.update(max_streak=best, max_streak_type="Upper" if best_type == "H" else "Lower",
-               first_circuit_date=_d(hits["date"].iloc[0]), last_circuit_date=_d(hits["date"].iloc[-1]),
-               hits=[[_d(t), f] for t, f in zip(hits["date"], hits["band"])])
-    return res
-
-
-def analyze_price(g: pd.DataFrame) -> dict:
-    hi = g.loc[g["high"].idxmax()]
-    lo = g.loc[g["low"].idxmin()]
-    yearly = []
-    for y, yg in g.groupby(g["date"].dt.year):
-        h, l = yg.loc[yg["high"].idxmax()], yg.loc[yg["low"].idxmin()]
-        yearly.append({"year": int(y), "high": round(h["high"], 2), "high_date": _d(h["date"]),
-                       "low": round(l["low"], 2), "low_date": _d(l["date"]),
-                       "var_pct": round((h["high"] - l["low"]) / l["low"] * 100, 1) if l["low"] > 0 else 0})
-    return {"overall_high": round(hi["high"], 2), "overall_high_date": _d(hi["date"]),
-            "overall_low": round(lo["low"], 2), "overall_low_date": _d(lo["date"]),
-            "overall_var_pct": round((hi["high"] - lo["low"]) / lo["low"] * 100, 1) if lo["low"] > 0 else 0,
-            "yearly_prices": sorted(yearly, key=lambda x: x["year"], reverse=True)}
-
-
-def analyze_delivery(g: pd.DataFrame) -> dict:
-    d = g.dropna(subset=["deliv_pct"])
-    if d.empty:
-        return {"error": "No delivery data", "latest_year_avg": None, "yearly_avg": []}
-    yearly = d.groupby(d["date"].dt.year)["deliv_pct"].mean().round(2)
-    return {"yearly_avg": [{"year": int(y), "avg_deliv_pct": float(a)} for y, a in sorted(yearly.items(), reverse=True)],
-            "latest_year_avg": float(yearly.iloc[-1])}
-
-
-def weekly_chart(g: pd.DataFrame) -> dict:
-    """Weekly points (last value of each week) for the website charts - small enough for one JSON per stock."""
-    w = g.set_index("date").resample("W-FRI").agg({"close": "last", "mcap_cr": "last"}).dropna(how="all")
-    return {"t": [d.strftime("%Y-%m-%d") for d in w.index],
-            "close": [None if pd.isna(v) else round(float(v), 2) for v in w["close"]],
-            "mcap": [None if pd.isna(v) else round(float(v), 1) for v in w["mcap_cr"]]}
+def assign_levels(results: list[dict], cfg: dict) -> None:
+    """Relative levels: rank all scored stocks; top shares become CRITICAL/HIGH/MEDIUM if above minimum scores."""
+    scored = sorted((r for r in results if "risk_score" in r), key=lambda r: (-r["risk_score"], r["symbol"]))
+    n = len(scored)
+    lv = cfg["levels"]
+    cuts = [("CRITICAL", lv["critical_top_pct"]), ("HIGH", lv["critical_top_pct"] + lv["high_next_pct"]),
+            ("MEDIUM", lv["critical_top_pct"] + lv["high_next_pct"] + lv["medium_next_pct"])]
+    mins = {"CRITICAL": lv["critical_min_score"], "HIGH": lv["high_min_score"], "MEDIUM": lv["medium_min_score"]}
+    for i, r in enumerate(scored, 1):
+        r["rank"] = i
+        pct = i / n * 100
+        r["risk_label"] = "LOW"
+        for name, top in cuts:  # e.g. top-2% but below the CRITICAL minimum -> falls through to HIGH
+            if pct <= top and r["risk_score"] >= mins[name]:
+                r["risk_label"] = name
+                break
+        f = r["factors"]
+        r["summary_text"] = (f"Score {r['risk_score']}/100 ({r['risk_label']}, #{i} of {n}). "
+                             + ", ".join(f"{FACTOR_LABELS[k]} {f[k]:g}/{cfg['weights'][k]}" for k in FACTORS))
 
 
 def analyze_all(panel: pd.DataFrame, names: dict, fundamentals: dict, cfg: dict,
-                recent_days: int = 5) -> tuple[list[dict], dict]:
-    """Analyse every stock in the panel that traded in the last `recent_days` market days.
+                recent_days: int = 5, detail: bool = True) -> tuple[list[dict], dict]:
+    """Score every stock that traded in the last `recent_days` market days.
 
-    Returns (results, meta). Each result has the same shape the Excel report and website use."""
+    detail=False skips the descriptive extras (used to compute the previous day's ranking quickly)."""
     panel = one_row_per_day(panel)
     calendar = sorted(panel["date"].unique())
+    asof = pd.Timestamp(calendar[-1])
     day_index = {pd.Timestamp(t): i for i, t in enumerate(calendar)}
     recent = set(pd.Timestamp(t) for t in calendar[-recent_days:])
     results = []
@@ -176,35 +391,29 @@ def analyze_all(panel: pd.DataFrame, names: dict, fundamentals: dict, cfg: dict,
         if len(g) < cfg["min_trading_days"]:
             results.append({**base, "error": f"Only {len(g)} trading days (needs {cfg['min_trading_days']})"})
             continue
-        mcap = analyze_mcap(g)
-        circ = analyze_circuits(g, day_index)
         promoter = fundamentals.get(normalize_symbol(sym))
-        m_rows = g.dropna(subset=["mcap_cr"])
-        res = {
-            **base,
-            "last_close": round(float(g["close"].iloc[-1]), 2),
-            "current_mcap_cr": mcap.get("current_mcap_cr"),
-            "date_from": _d(g["date"].iloc[0]), "date_to": _d(g["date"].iloc[-1]),
-            "trading_days": int(len(g)),
-            "promoter_holding": promoter,
-            **compute_risk_score(mcap, circ, promoter, cfg),
-            "mcap_analysis": mcap, "circuit_analysis": circ,
-            "price_analysis": analyze_price(g), "delivery_analysis": analyze_delivery(g),
-            "mcap_data_range": ({"first_date": _d(m_rows["date"].iloc[0]), "last_date": _d(m_rows["date"].iloc[-1])}
-                                if not m_rows.empty else {}),
-            "circuit_data_range": ({"first_date": circ["first_circuit_date"], "last_date": circ["last_circuit_date"]}
-                                   if circ["total"] else {}),
-            "chart": weekly_chart(g),
-        }
-        one_year_ago = calendar[-1] - pd.Timedelta(days=365)
-        res["circuits_1y"] = sum(1 for d, _ in circ["hits"] if pd.Timestamp(d) >= one_year_ago)
+        s = score_stock(g, asof, day_index, promoter, cfg)
+        gg = s.pop("g")
+        res = {**base, **s, "promoter_holding": promoter,
+               "date_from": _d(gg["date"].iloc[0]), "date_to": _d(gg["date"].iloc[-1]), "trading_days": int(len(gg))}
+        if detail:
+            m_rows = gg.dropna(subset=["mcap_cr"])
+            res.update(
+                mcap_analysis=analyze_mcap(gg), price_analysis=analyze_price(gg), delivery_analysis=analyze_delivery(gg),
+                mcap_data_range=({"first_date": _d(m_rows["date"].iloc[0]), "last_date": _d(m_rows["date"].iloc[-1])}
+                                 if not m_rows.empty else {}),
+                circuit_data_range=({"first_date": s["circuit_analysis"]["first_circuit_date"],
+                                     "last_date": s["circuit_analysis"]["last_circuit_date"]}
+                                    if s["circuit_analysis"]["total"] else {}),
+                chart=weekly_chart(gg))
         results.append(res)
+    assign_levels(results, cfg)
     m_all = panel.dropna(subset=["mcap_cr"])
+    v_all = panel.dropna(subset=["volume"]) if "volume" in panel else panel.iloc[0:0]
     meta = {
-        "as_of": _d(calendar[-1]) if calendar else None,
-        "window_from": _d(calendar[0]) if calendar else None,
-        "trading_days": len(calendar),
+        "as_of": _d(asof), "window_from": _d(calendar[0]), "trading_days": len(calendar),
         "mcap_data_from": _d(m_all["date"].min()) if not m_all.empty else None,
-        "circuit_data_from": _d(calendar[0]) if calendar else None,
+        "volume_data_from": _d(v_all["date"].min()) if not v_all.empty else None,
+        "circuit_data_from": _d(calendar[0]),
     }
     return results, meta

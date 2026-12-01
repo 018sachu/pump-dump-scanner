@@ -20,10 +20,10 @@ on:
         default: "1300"
   push: # site or code changes go live straight away
     branches: [main]
-    paths: [".github/workflows/update.yml", "site/**", "build.py", "fetch_nse.py", "scanner/**", "config.json", "inputs/**"]
+    paths: [".github/workflows/update.yml", "site/**", "build.py", "fetch_nse.py", "scanner/**", "scripts/**", "config.json", "inputs/**"]
 
 permissions:
-  contents: write # only to commit store/ (the daily data)
+  contents: write # only to commit store/ (daily data and rankings)
 
 concurrency:
   group: update
@@ -39,7 +39,7 @@ env:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 150 # the first backfill downloads ~2,500 files at a polite pace
+    timeout-minutes: 180 # a first backfill or the one-time volume upgrade downloads thousands of files politely
     steps:
       # Always the latest main, not the commit the run was queued at: an earlier run may have saved data since.
       - uses: actions/checkout@v4
@@ -55,29 +55,24 @@ jobs:
 
       # New days, plus older days missing from the 5-year window (newest first). Scheduled runs fill
       # up to 300 old days each, so the history completes on its own within a few days.
+      # --upgrade adds volume and NSE's split/bonus-adjusted previous close to days saved before those
+      # columns existed (one-time, ~1,250 small downloads; it continues on the next run if cut short).
       - name: Fetch from NSE
-        run: python fetch_nse.py --backfill --max-days "${{ github.event.inputs.max_days || '300' }}"
+        run: python fetch_nse.py --backfill --max-days "${{ github.event.inputs.max_days || '300' }}" --upgrade 1500
 
       # Saved before the build so a build problem never loses downloaded data.
       - name: Save data to the repo
         if: ${{ !cancelled() }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add store
-          if git diff --cached --quiet; then echo "no new data"; exit 0; fi
-          git commit -q -m "data: $(date +'%Y-%m-%d %H:%M') IST"
-          for attempt in 1 2 3; do
-            # Day files never clash (one file per date). The only shared file, the holiday list, is just a
-            # cache of days with no trading, so on a clash keep this run's copy (-X theirs).
-            if git pull -q --rebase -X theirs origin main && git push -q origin HEAD:main; then exit 0; fi
-            if [ -d .git/rebase-merge ] || [ -d .git/rebase-apply ]; then git rebase --abort; fi
-            sleep $((attempt * 5))
-          done
-          exit 1
+          scripts/save_store.sh "data $(date +'%Y-%m-%d %H:%M') IST"
 
       - name: Build
         run: python build.py
+
+      # The day's ranking (store/scores/), so the next run can show what changed.
+      - name: Save the ranking to the repo
+        run: |
+          scripts/save_store.sh "scores $(date +'%Y-%m-%d %H:%M') IST"
 
       - name: Attach the Excel report to this run
         uses: actions/upload-artifact@v4
