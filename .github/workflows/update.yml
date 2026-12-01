@@ -1,0 +1,97 @@
+# Downloads NSE's end-of-day files, re-scores every stock, publishes the site to Cloudflare Pages
+# and saves the new day's data to store/daily in this repo. Runs on weekday evenings; no PC needed.
+#
+# One-time setup (repo → Settings → Secrets and variables → Actions → New repository secret):
+#   CLOUDFLARE_API_TOKEN   Cloudflare token with Account → Cloudflare Pages → Edit (the span-margins token works)
+#   CLOUDFLARE_ACCOUNT_ID  the ID in your dashboard URL: dash.cloudflare.com/<this>/...
+# Without them, everything still runs and the Excel report is attached to each run; only the publish is skipped.
+name: update
+
+on:
+  schedule:
+    # NSE's files are usually out by ~19:00 IST. 19:37 and 22:07 IST Mon–Fri, plus 08:07 IST Tue–Sat as a catch-up.
+    - cron: "7 14 * * 1-5"
+    - cron: "37 16 * * 1-5"
+    - cron: "37 2 * * 2-6"
+  workflow_dispatch:
+    inputs:
+      max_days:
+        description: "Most missing days to download this run (the first full 5-year backfill is ~1,250 days)"
+        default: "1300"
+  push: # site or code changes go live straight away
+    branches: [main]
+    paths: [".github/workflows/update.yml", "site/**", "build.py", "fetch_nse.py", "scanner/**", "config.json", "inputs/**"]
+
+permissions:
+  contents: write # only to commit store/ (the daily data)
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Kolkata
+  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+  CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+  PAGES_PROJECT: pump-dump-scanner
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150 # the first backfill downloads ~2,500 files at a polite pace
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # New days, plus older days missing from the 5-year window (newest first). Scheduled runs fill
+      # up to 300 old days each, so the history completes on its own within a few days.
+      - name: Fetch from NSE
+        run: python fetch_nse.py --backfill --max-days "${{ github.event.inputs.max_days || '300' }}"
+
+      # Saved before the build so a build problem never loses downloaded data.
+      - name: Save data to the repo
+        if: ${{ !cancelled() }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add store
+          if git diff --cached --quiet; then echo "no new data"; exit 0; fi
+          git commit -q -m "data: $(date +'%Y-%m-%d %H:%M') IST"
+          for attempt in 1 2 3; do
+            if git pull -q --rebase && git push -q; then exit 0; fi
+            if [ -d .git/rebase-merge ] || [ -d .git/rebase-apply ]; then git rebase --abort; fi
+            sleep $((attempt * 5))
+          done
+          exit 1
+
+      - name: Build
+        run: python build.py
+
+      - name: Attach the Excel report to this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: pump-dump-report
+          path: site/api/v1/exports/
+          retention-days: 14
+
+      - uses: actions/setup-node@v4
+        if: ${{ env.CLOUDFLARE_API_TOKEN != '' }}
+        with:
+          node-version: "22"
+
+      # Address: https://pump-dump-scanner.pages.dev (the project is created on the first run).
+      - name: Publish to Cloudflare Pages
+        if: ${{ env.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          npx --yes wrangler@4.169.1 pages project create "$PAGES_PROJECT" --production-branch main 2>/dev/null || true
+          npx --yes wrangler@4.169.1 pages deploy site --project-name "$PAGES_PROJECT" --branch main --commit-dirty=true
+
+      - name: Cloudflare not set up
+        if: ${{ env.CLOUDFLARE_API_TOKEN == '' }}
+        run: echo "::notice::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID not set, so the site wasn't published. The Excel report is attached to this run."
