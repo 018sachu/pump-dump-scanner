@@ -90,6 +90,12 @@ def fetch_day(d: date, no_trading: set[str], today: date) -> str:
             no_trading.add(d.isoformat())  # a holiday: don't ask again
             return "no trading (holiday)"
         return f"bhavdata not available ({st})"
+    real = nse.bhavdata_date(bhav_raw)
+    if real != d:
+        # NSE re-serves the previous day's file on holidays: not a trading day.
+        if (today - d).days > 0:
+            no_trading.add(d.isoformat())
+        return f"no trading (file is for {real})"
     pr_raw, pr_st = get(PR_PATH.format(dmy6=d.strftime("%d%m%y")), "zip")
     if pr_raw is None and (today - d).days <= 3:
         return f"PR zip not out yet ({pr_st}); will retry"

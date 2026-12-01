@@ -29,6 +29,11 @@ def test_parse_bhavdata_keeps_equities_and_handles_dash_delivery():
     assert pd.isna(df.set_index("symbol").loc["21STCENMGM", "deliv_pct"])   # "-" in the file
 
 
+def test_bhavdata_date_reads_date_inside_file():
+    # On holidays NSE serves the previous day's file under the holiday's name; DATE1 tells them apart.
+    assert nse.bhavdata_date((FX / "sec_bhavdata_full_30112026.csv").read_bytes()) == date(2026, 11, 30)
+
+
 def test_read_pr_zip_new_layout():
     bh, mcap = nse.read_pr_zip((FX / "PR301126.zip").read_bytes())
     assert list(bh["symbol"]) == ["A2ZINFRA", "21STCENMGM"]   # bond dropped

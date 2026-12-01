@@ -57,6 +57,16 @@ def _num(s: pd.Series) -> pd.Series:
     return pd.to_numeric(s.astype(str).str.replace(",", "").str.strip(), errors="coerce")
 
 
+def bhavdata_date(data: bytes) -> date | None:
+    """The trading date printed inside a sec_bhavdata_full file (its DATE1 column).
+
+    On market holidays NSE serves the previous trading day's file under the holiday's name,
+    so this - not the file name - says which day the prices are really for."""
+    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True, nrows=5))
+    d = pd.to_datetime(df[_col(df, "DATE1")], format="%d-%b-%Y", errors="coerce").dropna()
+    return d.iloc[0].date() if len(d) else None
+
+
 def parse_bhavdata(data: bytes) -> pd.DataFrame:
     """sec_bhavdata_full CSV -> symbol, series, close, high, low, deliv_pct (equity series only)."""
     df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True))
