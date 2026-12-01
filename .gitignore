@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+# Never commit market data, databases, reports or credentials
+*.db
+*.sqlite
+*.xlsx
+*.csv
+.env

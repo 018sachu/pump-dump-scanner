@@ -12,6 +12,7 @@ import threading
 import traceback
 import datetime
 import time
+import queue
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -78,6 +79,10 @@ def fetch_daily_history(kite, instrument_token: int, to_date: datetime.date, yea
                 all_data.extend(data)
             time.sleep(0.4)
         except Exception as e:
+            # Auth/permission errors will fail for every chunk and every symbol -
+            # stop immediately instead of logging the same failure hundreds of times.
+            if type(e).__name__ in ("TokenException", "PermissionException"):
+                raise
             # Surface the real reason a chunk failed (rate limit, permission,
             # invalid range, etc.) instead of silently discarding it - a swallowed
             # error here is indistinguishable from "this stock has no older data".
@@ -127,10 +132,13 @@ def build_universe_from_mcap(mcap_path: str, bhav_path: str, mcap_max_cr: float)
     bhav_df["tradingsymbol"] = bhav_df["tradingsymbol"].astype(str).str.strip().str.upper()
     
     merged = mcap_df.merge(bhav_df, on="isin", how="left").rename(columns={"mcap": "mcap_cr"})
+    if "company" not in merged.columns:
+        merged["company"] = ""
     if mcap_max_cr: 
         merged = merged[merged["mcap_cr"] <= mcap_max_cr]
         
-    return merged.dropna(subset=["tradingsymbol"])[["tradingsymbol", "company", "isin", "mcap_cr"]], 0
+    merged = merged.dropna(subset=["tradingsymbol"]).drop_duplicates(subset=["tradingsymbol"])
+    return merged[["tradingsymbol", "company", "isin", "mcap_cr"]], 0
 
 def _normalize_symbol(sym: str) -> str:
     """Strip common NSE/BSE series suffixes and whitespace so symbols from
@@ -288,16 +296,15 @@ def get_global_circuit_data_end(db_conn):
 def analyze_mcap_history(db_conn, symbol: str, date_from: str, date_to: str) -> dict:
     if not db_conn: return {"error": "No PR History DB"}
     try:
-        q = "SELECT date, mcap_rs FROM mcap_daily WHERE symbol = ? AND date BETWEEN ? AND ? AND series = 'EQ'"
+        q = ("SELECT date, mcap_rs FROM mcap_daily WHERE symbol = ? AND date BETWEEN ? AND ? "
+             "AND series = 'EQ' ORDER BY date")
         df = pd.read_sql_query(q, db_conn, params=(symbol, date_from, date_to))
+        df["mcap_cr"] = pd.to_numeric(df["mcap_rs"], errors='coerce') / 1e7
+        df["date"] = pd.to_datetime(df["date"], errors='coerce')
+        df = df.dropna(subset=["mcap_cr", "date"]).sort_values("date").reset_index(drop=True)
+        
         if len(df) < 20: 
             return {"error": "Not enough Mcap data"}
-            
-        df["mcap_cr"] = pd.to_numeric(df["mcap_rs"], errors='coerce') / 1e7
-        df["date"] = pd.to_datetime(df["date"])
-        df = df.dropna(subset=["mcap_cr"])
-        
-        if df.empty: return {"error": "No valid Mcap data"}
         
         peak_row = df.loc[df["mcap_cr"].idxmax()]
         trough_row = df.loc[df["mcap_cr"].idxmin()]
@@ -339,7 +346,14 @@ def analyze_mcap_history(db_conn, symbol: str, date_from: str, date_to: str) -> 
     except Exception as e: 
         return {"error": str(e)}
 
-def analyze_circuit_history(db_conn, symbol, date_from, date_to):
+def analyze_circuit_history(db_conn, symbol, date_from, date_to, trading_days=None):
+    """Count circuit hits and the longest run of same-direction hits.
+
+    trading_days: optional sorted list of datetime.date the stock actually
+    traded (taken from the Kite price history). When given, a streak continues
+    only if the next hit is on the very next trading day, so holidays don't
+    break a streak and a gap of one trading day (e.g. Mon -> Wed) does.
+    Without it, the old "within 3 calendar days" rule is used."""
     if not db_conn: return {"error": "No PR DB"}
     try:
         q = "SELECT date, hi_lo_flag FROM circuit_hits WHERE symbol = ? AND date BETWEEN ? AND ? ORDER BY date"
@@ -350,18 +364,24 @@ def analyze_circuit_history(db_conn, symbol, date_from, date_to):
 
         # First/last dates the scrip actually hit a circuit within the scanned
         # window - purely informational, does not feed into scoring.
-        first_circuit_date = df['date'].iloc[0]
-        last_circuit_date = df['date'].iloc[-1]
+        first_circuit_date = str(df['date'].iloc[0])[:10]
+        last_circuit_date = str(df['date'].iloc[-1])[:10]
 
         counts = df['hi_lo_flag'].value_counts().to_dict()
         max_streak, cur_streak = 0, 0
         max_streak_type, prev_date, prev_type = None, None, None
+        day_index = {d: i for i, d in enumerate(trading_days)} if trading_days else {}
+        
+        def _is_next_day(prev, cur):
+            if prev in day_index and cur in day_index:
+                return day_index[cur] - day_index[prev] == 1
+            return (cur - prev).days <= 3
         
         for _, row in df.iterrows():
-            d = datetime.date.fromisoformat(row['date'])
+            d = pd.Timestamp(row['date']).date()
             flag = row['hi_lo_flag']
             
-            if prev_date and (d - prev_date).days <= 3 and flag == prev_type:
+            if prev_date and flag == prev_type and _is_next_day(prev_date, d):
                 cur_streak += 1
             else:
                 cur_streak = 1
@@ -420,19 +440,23 @@ def analyze_price_history(df: pd.DataFrame) -> dict:
 def analyze_delivery_history(deliv_conn, symbol, date_from, date_to):
     if not deliv_conn: return {"error": "No Delivery DB", "latest_year_avg": None}
     try:
-        q = "SELECT DATE1, DELIV_PER FROM bhav WHERE SYMBOL=? AND DATE1 BETWEEN ? AND ? AND DELIV_PER IS NOT NULL"
-        df = pd.read_sql_query(q, deliv_conn, params=(symbol, date_from, date_to))
+        # Filter dates in pandas, not SQL: NSE bhavcopies store DATE1 as e.g.
+        # "01-Jan-2024", which a text BETWEEN '2021-..' AND '2026-..' never matches.
+        q = "SELECT DATE1, DELIV_PER FROM bhav WHERE SYMBOL=? AND DELIV_PER IS NOT NULL"
+        df = pd.read_sql_query(q, deliv_conn, params=(symbol,))
+        df["DATE1"] = pd.to_datetime(df["DATE1"].astype(str).str.strip(), errors='coerce')
+        df["DELIV_PER"] = pd.to_numeric(df["DELIV_PER"], errors='coerce')
+        df = df.dropna(subset=["DATE1", "DELIV_PER"])
+        df = df[(df["DATE1"] >= pd.Timestamp(date_from)) & (df["DATE1"] <= pd.Timestamp(date_to))]
         if df.empty: 
             return {"error": "No data", "latest_year_avg": None}
             
-        df["DATE1"] = pd.to_datetime(df["DATE1"])
-        df["DELIV_PER"] = pd.to_numeric(df["DELIV_PER"], errors='coerce')
         df['year'] = df['DATE1'].dt.year
         yearly_avg = df.groupby('year')['DELIV_PER'].mean().round(2)
         
         return {
             "yearly_avg": [{"year": y, "avg_deliv_pct": a} for y, a in sorted(yearly_avg.items(), reverse=True)],
-            "latest_year_avg": yearly_avg.iloc[-1] if not yearly_avg.empty else None
+            "latest_year_avg": float(yearly_avg.iloc[-1]) if not yearly_avg.empty else None
         }
     except Exception as e: 
         return {"error": str(e), "latest_year_avg": None}
@@ -443,7 +467,8 @@ def compute_all_signals(df: pd.DataFrame, symbol: str, company: str, db_conn, de
     fund_info = fund_lookup.get(_normalize_symbol(symbol), {})
     
     mcap_analysis = analyze_mcap_history(db_conn, symbol, date_from, date_to)
-    circuit_analysis = analyze_circuit_history(db_conn, symbol, date_from, date_to)
+    trading_days = sorted({ts.date() for ts in df['date']})
+    circuit_analysis = analyze_circuit_history(db_conn, symbol, date_from, date_to, trading_days)
     delivery_analysis = analyze_delivery_history(deliv_conn, symbol, date_from, date_to)
     mcap_data_range = get_symbol_mcap_data_range(db_conn, symbol)
     circuit_data_range = get_symbol_circuit_data_range(db_conn, symbol)
@@ -757,23 +782,51 @@ def write_structured_excel(results: list, out_path: str, global_mcap_start=None,
                     ws_deliv.cell(r, c, y["avg_deliv_pct"])
         r += 1
 
+    # --- Skipped (symbols that could not be scored) ---
+    # Previously these were silently left out of the report entirely.
+    skipped = [r for r in results if r.get('risk_score') is None]
+    if skipped:
+        ws_skip = wb.create_sheet("Skipped")
+        for c, h in enumerate(["Symbol", "Company", "Reason"], 1):
+            ws_skip.cell(1, c, h).fill = h_fill
+            ws_skip.cell(1, c, h).font = h_font
+        for r, res in enumerate(skipped, 2):
+            ws_skip.cell(r, 1, res.get('symbol'))
+            ws_skip.cell(r, 2, res.get('company'))
+            ws_skip.cell(r, 3, res.get('error') or "Unknown")
+
     # --- Formatting ---
+    # Rows above the header hold long one-line titles; don't let them blow up
+    # column A's width.
+    first_data_row = {"Mcap Peak-Trough Dates": 2, "Data Availability": 4}
     for sheet in wb:
         if sheet.title == "_ChartData": continue
         if sheet.title == "Summary": 
             sheet.column_dimensions['E'].width = 75
         else:
-            for col in sheet.columns:
+            start = first_data_row.get(sheet.title, 1)
+            for col in sheet.iter_cols(min_row=start):
                 max_length = 0
                 column = col[0].column_letter
                 for cell in col:
-                    try:
-                        if len(str(cell.value)) > max_length: 
-                            max_length = len(str(cell.value))
-                    except: pass
-                sheet.column_dimensions[column].width = (max_length + 2)
+                    if cell.value is not None:
+                        max_length = max(max_length, len(str(cell.value)))
+                sheet.column_dimensions[column].width = min(max_length + 2, 60)
                 
-    wb.save(out_path)
+    return _save_workbook(wb, out_path)
+
+def _save_workbook(wb, out_path: str) -> str:
+    """Save the workbook; if the target is locked (typically because it's
+    still open in Excel), save next to it with a timestamp instead of losing
+    the whole scan. Returns the path actually written."""
+    try:
+        wb.save(out_path)
+        return out_path
+    except PermissionError:
+        base, ext = os.path.splitext(out_path)
+        alt = f"{base}_{datetime.datetime.now():%Y%m%d_%H%M%S}{ext or '.xlsx'}"
+        wb.save(alt)
+        return alt
 
 # ═══════════════════════════════════════════════════════════════════════
 #  GUI CLASS
@@ -812,7 +865,35 @@ class App(tk.Tk):
         setup_canvas.bind("<Configure>", lambda e: setup_canvas.itemconfig(setup_window, width=e.width))
         setup_canvas.bind_all("<MouseWheel>", lambda e: setup_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"))
         
+        # Linux sends Button-4/5 instead of MouseWheel.
+        setup_canvas.bind_all("<Button-4>", lambda e: setup_canvas.yview_scroll(-1, "units"))
+        setup_canvas.bind_all("<Button-5>", lambda e: setup_canvas.yview_scroll(1, "units"))
+        
+        # Tkinter is not thread-safe: the scan runs in a worker thread, so every
+        # UI update it makes is queued here and applied by the main thread.
+        self._ui_queue = queue.Queue()
+        self.after(100, self._drain_ui_queue)
+        
         self._build_ui()
+
+    def _drain_ui_queue(self):
+        try:
+            while True:
+                fn, args = self._ui_queue.get_nowait()
+                try:
+                    fn(*args)
+                except Exception:
+                    traceback.print_exc()
+        except queue.Empty:
+            pass
+        self.after(100, self._drain_ui_queue)
+
+    def _ui(self, fn, *args):
+        """Run fn(*args) on the Tk main thread (safe to call from any thread)."""
+        if threading.current_thread() is threading.main_thread():
+            fn(*args)
+        else:
+            self._ui_queue.put((fn, args))
 
     def _row_entry(self, label, key, row, show=None, width=48):
         tk.Label(self.setup_inner, text=label, bg="#F0F4F8", font=("Arial", 9, "bold")).grid(row=row, column=0, sticky="w", padx=8, pady=4)
@@ -899,19 +980,27 @@ class App(tk.Tk):
             self.vars[k].set(path)
 
     def _log(self, m):
+        self._ui(self._log_now, m)
+
+    def _log_now(self, m):
         self.log_box.config(state="normal")
         self.log_box.insert("end", m + "\n")
         self.log_box.see("end")
         self.log_box.config(state="disabled")
-        self.update_idletasks()
 
     def _status(self, m):
-        self.status_var.set(m)
-        self.update_idletasks()
+        self._ui(self.status_var.set, m)
+
+    def _finish_run(self):
+        self.progress.stop()
+        self.run_btn.config(state="normal")
 
     def _run(self):
-        if not self.vars["api_key"].get() or not self.vars["access_token"].get():
+        if not self.vars["api_key"].get().strip() or not self.vars["access_token"].get().strip():
             return messagebox.showerror("Missing", "Kite API Key/Token required.")
+        problem = self._validate_inputs()
+        if problem:
+            return messagebox.showerror("Check inputs", problem)
         
         self.notebook.select(self.tab_run)
         self.log_box.config(state="normal")
@@ -922,12 +1011,35 @@ class App(tk.Tk):
         
         threading.Thread(target=self._worker, daemon=True).start()
 
+    def _validate_inputs(self):
+        """Return an error message for obviously bad input, or None."""
+        g = lambda k: self.vars[k].get().strip()
+        for key, label in (("mcap_max", "Max Mcap"), ("mcap_var_thresh", "Mcap Var Threshold")):
+            if g(key):
+                try:
+                    if float(g(key)) <= 0:
+                        return f"{label} must be a positive number."
+                except ValueError:
+                    return f"{label} must be a number (got '{g(key)}')."
+        mode = g("mode")
+        if mode == "single" and not g("single_symbol"):
+            return "Enter a symbol for Single scrip mode."
+        if mode == "csv" and not os.path.isfile(g("sym_path")):
+            return "Symbols CSV file not found."
+        if mode == "mcap" and not (os.path.isfile(g("mcap_path")) and os.path.isfile(g("bhav_path"))):
+            return "Mcap + Bhavcopy mode needs both the Mcap CSV and the Bhavcopy CSV."
+        if mode == "db" and not os.path.isfile(g("db_path")):
+            return "PR Database mode needs the PR History DB file."
+        if not g("out_path"):
+            return "Choose an output Excel path."
+        return None
+
     def _worker(self):
         db_conn, deliv_conn = None, None
         try:
             params = {k: v.get().strip() for k, v in self.vars.items()}
             mcap_max_cr = float(params["mcap_max"]) if params["mcap_max"] else None
-            mcap_var_thresh = float(params.get("mcap_var_thresh", 500))
+            mcap_var_thresh = float(params.get("mcap_var_thresh") or 500)
             
             self._log("Connecting to Kite...")
             kite = get_kite(params["api_key"], params["access_token"])
@@ -972,6 +1084,8 @@ class App(tk.Tk):
                 symbol_list = [params["single_symbol"].upper()]
             elif mode == "csv":
                 symbol_list = pd.read_csv(params["sym_path"], header=None).iloc[:, 0].dropna().astype(str).str.strip().str.upper().tolist()
+                if symbol_list and symbol_list[0] in ("SYMBOL", "SYMBOLS", "TRADINGSYMBOL"):
+                    symbol_list = symbol_list[1:]  # header row
             elif mode == "mcap":
                 universe, _ = build_universe_from_mcap(params["mcap_path"], params["bhav_path"], mcap_max_cr)
                 symbol_list = universe['tradingsymbol'].tolist()
@@ -983,7 +1097,15 @@ class App(tk.Tk):
                 self._log("[ERROR] No symbols to scan.")
                 return
                 
+            symbol_list = list(dict.fromkeys(s for s in symbol_list if s))
             token_map = resolve_instruments(kite, symbol_list, params["exchange"])
+            not_found = [s for s in symbol_list if s not in token_map]
+            if not_found:
+                shown = ", ".join(not_found[:20]) + (" ..." if len(not_found) > 20 else "")
+                self._log(f"[WARN] {len(not_found)} symbol(s) not found on {params['exchange']}: {shown}")
+            if not token_map:
+                self._log("[ERROR] None of the symbols were found on Kite.")
+                return
             self._log(f"Analysis window: {LOOKBACK_YEARS} years ending today")
             results = []
             
@@ -996,9 +1118,10 @@ class App(tk.Tk):
                         results.append({"symbol": sym, "company": info["name"], "error": "Insufficient data"})
                         continue
                     
-                    # ~252 trading days/year is the rough expectation for a stock
-                    # that's been listed the full lookback window. A big shortfall
-                    # usually means the fetch got cut off, not that the stock is new.
+                    # ~250 trading days/year is the rough expectation for a stock
+                    # that's been listed the full lookback window (200/yr used as a
+                    # conservative floor). A big shortfall usually means the fetch
+                    # got cut off, not that the stock is new.
                     expected_days = LOOKBACK_YEARS * 200
                     if len(df) < expected_days * 0.5:
                         self._log(f"    [WARN] only {len(df)} trading days returned (expected ~{expected_days}+). "
@@ -1014,12 +1137,18 @@ class App(tk.Tk):
                         self._log(f"    Score: {all_res.get('risk_score')}/100 [{all_res.get('risk_label')}]")
                         
                 except Exception as e:
+                    if type(e).__name__ in ("TokenException", "PermissionException"):
+                        raise  # bad/expired token: no point trying the other symbols
                     results.append({"symbol": sym, "company": info["name"], "error": str(e)})
                     self._log(f"    [FATAL ERROR] for {sym}: {e}\n{traceback.format_exc()}")
                     
             self._status("Writing Excel report…")
-            write_structured_excel(results, params['out_path'], global_mcap_start=global_mcap_start,
+            for s in not_found:
+                results.append({"symbol": s, "company": "", "error": f"Not found on {params['exchange']}"})
+            saved_path = write_structured_excel(results, params['out_path'], global_mcap_start=global_mcap_start,
                                     global_circuit_start=global_circuit_start, global_circuit_end=global_circuit_end)
+            if saved_path != params['out_path']:
+                self._log(f"[WARN] {params['out_path']} is locked (open in Excel?) - saved a copy instead.")
             
             if fund_lookup:
                 matched = sum(1 for r in results if r.get("promoter_holding") is not None)
@@ -1030,19 +1159,18 @@ class App(tk.Tk):
                         self._log("[WARN] Less than half matched - check that the Fundamentals CSV's Symbol column "
                                    "uses the same tradingsymbols as NSE/BSE (no extra suffixes, correct spelling).")
             
-            self._log(f"\n✅  Done! Report saved to: {params['out_path']}")
+            self._log(f"\n✅  Done! Report saved to: {saved_path}")
             self._status("Done!")
-            messagebox.showinfo("Complete", f"Report saved!\n\n{params['out_path']}")
+            self._ui(messagebox.showinfo, "Complete", f"Report saved!\n\n{saved_path}")
             
         except Exception as e:
             self._log(f"\n[WORKER ERROR] {e}\n{traceback.format_exc()}")
             self._status("Error — check log")
-            messagebox.showerror("Error", str(e))
+            self._ui(messagebox.showerror, "Error", str(e))
         finally:
             if db_conn: db_conn.close()
             if deliv_conn: deliv_conn.close()
-            self.progress.stop()
-            self.run_btn.config(state="normal")
+            self._ui(self._finish_run)
 
 if __name__ == "__main__":
     App().mainloop()

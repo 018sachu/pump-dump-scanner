@@ -1,0 +1,8 @@
+# Runtime
+pandas>=1.5
+openpyxl>=3.1
+kiteconnect>=5.0
+# Tkinter ships with Python on Windows/macOS. On Debian/Ubuntu: sudo apt install python3-tk
+
+# Tests only
+pytest>=7
