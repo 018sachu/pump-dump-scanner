@@ -19,6 +19,7 @@ from __future__ import annotations
 import gzip
 import io
 import json
+import re
 import zipfile
 from datetime import date
 from pathlib import Path
@@ -29,6 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / "store"
 DAILY = STORE / "daily"
 NAMES = STORE / "names.json"
+CORP_ACTIONS = STORE / "corporate_actions.csv"
+CORP_SCANNED = STORE / "corporate_actions_scanned.json"
 
 # Equity series worth scanning: EQ (normal), BE/BZ (trade-for-trade / surveillance), SM/ST (SME platform).
 # Bonds (GS, GB, N*), ETFs, REITs (RR) and InvITs (IV) are left out.
@@ -78,8 +81,8 @@ def parse_bhavdata(data: bytes) -> pd.DataFrame:
     """sec_bhavdata_full CSV -> symbol, series, close, high, low, deliv_pct, prev_close, volume,
     turnover_lacs, trades (equity series only).
 
-    prev_close is NSE's previous close *adjusted for corporate actions*: on a split/bonus ex-date it
-    differs from the stock's actual last close, which is how build.py adjusts old prices."""
+    prev_close is the previous day's close as NSE reports it (not adjusted for splits/bonuses; those
+    come from the corporate-action lists, see parse_corp_actions)."""
     df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True, encoding=CSV_ENCODING, on_bad_lines="skip"))
     out = pd.DataFrame({
         "symbol": df[_col(df, "SYMBOL")].str.upper(),
@@ -129,6 +132,87 @@ def read_pr_zip(data: bytes) -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
         mc = next((names[n] for n in names if n.startswith("mcap") and n.endswith(".csv")), None)
         return (parse_bandhits(z.read(bh)) if bh else None,
                 parse_mcap(z.read(mc)) if mc else None)
+
+
+# ── corporate actions (bcDDMMYYYY.csv in the PR zip) ─────────────────────
+# Each day's file lists upcoming book closures / record dates with their ex-date and PURPOSE, e.g.
+# "BONUS 1:1", "FVSPLT FRM RS 10 TO RS 2", "FV SPLT FRM RS10 TO RE1", "INTDIV - RS 15 PER SH".
+# Only actions that change the number of shares (splits, bonuses, consolidations) matter for prices.
+_SPLIT = re.compile(r"(?:SPL?I?T|SUB[- ]?DIV|CONSOL)\w*.*?FRO?M\s*R[SE]\.?\s*([\d.]+).*?TO\s*R[SE]\.?\s*([\d.]+)")
+_BONUS = re.compile(r"BONUS\s*(?:ISSUE)?\s*-?\s*(\d+)\s*:\s*(\d+)")
+
+
+def price_factor(purpose: str) -> float | None:
+    """Multiplier for prices *before* the ex-date, or None if the action doesn't change the share count.
+
+    Split from face value 10 to 2 -> 0.2. Bonus a:b (a new shares for every b held) -> b / (a + b).
+    Consolidation from 1 to 10 -> 10. Several actions in one PURPOSE multiply."""
+    p = str(purpose).upper()
+    f = 1.0
+    for old, new in _SPLIT.findall(p):
+        try:
+            if float(old) > 0 and float(new) > 0:
+                f *= float(new) / float(old)
+        except ValueError:
+            pass
+    for a, b in _BONUS.findall(p):
+        if int(a) > 0 and int(b) > 0:
+            f *= int(b) / (int(a) + int(b))
+    return None if abs(f - 1) < 1e-9 else f
+
+
+def _parse_dates(s: pd.Series) -> pd.Series:
+    """ISO dates (newer files) first, then day-first formats like 04-JAN-2021 / 04/01/2021 (older files)."""
+    iso = pd.to_datetime(s, errors="coerce", format="%Y-%m-%d")
+    rest = iso.isna() & s.notna()
+    if rest.any():
+        iso[rest] = pd.to_datetime(s[rest], errors="coerce", format="mixed", dayfirst=True)
+    return iso
+
+
+def parse_corp_actions(data: bytes) -> pd.DataFrame:
+    """bc CSV -> symbol, ex_date, purpose, factor (share-count-changing equity actions only)."""
+    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True, encoding=CSV_ENCODING, on_bad_lines="skip"))
+    if df.empty:
+        return pd.DataFrame(columns=["symbol", "ex_date", "purpose", "factor"])
+    out = pd.DataFrame({
+        "symbol": df[_col(df, "SYMBOL")].str.upper(),
+        "series": df[_col(df, "SERIES")].str.upper(),
+        "ex_date": _parse_dates(df[_col(df, "EX_DT", "EX DATE", "EXDATE")]),
+        "purpose": df[_col(df, "PURPOSE")].fillna("").str.upper(),
+    })
+    out = out[out["series"].isin(EQUITY_SERIES) & out["ex_date"].notna()]
+    out["factor"] = out["purpose"].map(price_factor)
+    out = out[out["factor"].notna()]
+    out["ex_date"] = out["ex_date"].dt.strftime("%Y-%m-%d")
+    return out[["symbol", "ex_date", "purpose", "factor"]].drop_duplicates(["symbol", "ex_date"]).reset_index(drop=True)
+
+
+def read_corp_actions_from_zip(data: bytes) -> pd.DataFrame | None:
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        names = {n.lower(): n for n in z.namelist()}
+        bc = next((names[n] for n in names if n.startswith("bc") and n.endswith(".csv")), None)
+        return parse_corp_actions(z.read(bc)) if bc else None
+
+
+def save_corp_actions(new: pd.DataFrame | None, path: Path = None) -> int:
+    """Merge newly seen actions into store/corporate_actions.csv. Returns how many were new."""
+    path = path or CORP_ACTIONS
+    if new is None or new.empty:
+        return 0
+    old = load_corp_actions(path)
+    both = pd.concat([old, new], ignore_index=True).drop_duplicates(["symbol", "ex_date"], keep="last")
+    both = both.sort_values(["ex_date", "symbol"]).reset_index(drop=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    both.to_csv(path, index=False, lineterminator="\n")
+    return len(both) - len(old)
+
+
+def load_corp_actions(path: Path = None) -> pd.DataFrame:
+    path = path or CORP_ACTIONS
+    if not path.exists():
+        return pd.DataFrame(columns=["symbol", "ex_date", "purpose", "factor"])
+    return pd.read_csv(path, dtype={"symbol": str, "ex_date": str, "purpose": str})
 
 
 def combine_day(bhav: pd.DataFrame, bandhits: pd.DataFrame | None, mcap: pd.DataFrame | None) -> pd.DataFrame:

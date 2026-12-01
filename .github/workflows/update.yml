@@ -55,10 +55,10 @@ jobs:
 
       # New days, plus older days missing from the 5-year window (newest first). Scheduled runs fill
       # up to 300 old days each, so the history completes on its own within a few days.
-      # --upgrade adds volume and NSE's split/bonus-adjusted previous close to days saved before those
-      # columns existed (one-time, ~1,250 small downloads; it continues on the next run if cut short).
+      # --upgrade adds volume etc. to days saved before those columns existed, and --corp-actions reads the
+      # split/bonus lists from past PR zips (both one-time sweeps; they continue on the next run if cut short).
       - name: Fetch from NSE
-        run: python fetch_nse.py --backfill --max-days "${{ github.event.inputs.max_days || '300' }}" --upgrade 1500
+        run: python fetch_nse.py --backfill --max-days "${{ github.event.inputs.max_days || '300' }}" --upgrade 1500 --corp-actions 1500
 
       # Saved before the build so a build problem never loses downloaded data.
       - name: Save data to the repo

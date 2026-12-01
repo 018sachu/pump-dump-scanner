@@ -130,7 +130,9 @@ def main() -> int:
         print(f"promoter holding for {len(fundamentals)} symbols from inputs/fundamentals.csv")
     names = nse.load_names()
 
-    results, meta = analyze_all(panel, names, fundamentals, cfg)
+    corp = nse.load_corp_actions()
+    print(f"{len(corp)} split/bonus/consolidation records loaded")
+    results, meta = analyze_all(panel, names, fundamentals, cfg, corp_actions=corp)
     scored = sorted((r for r in results if "risk_score" in r), key=lambda r: r["rank"])
     skipped = [r for r in results if "risk_score" not in r]
     print(f"scored {len(scored)} stocks, skipped {len(skipped)}")
@@ -139,7 +141,7 @@ def main() -> int:
     prev_date, prev = previous_scores(meta["as_of"])
     if prev_date is None and panel["date"].nunique() > cfg["min_trading_days"]:
         before = panel[panel["date"] < panel["date"].max()]
-        p_results, p_meta = analyze_all(before, names, fundamentals, cfg, detail=False)
+        p_results, p_meta = analyze_all(before, names, fundamentals, cfg, detail=False, corp_actions=corp)
         save_scores(p_meta["as_of"], [r for r in p_results if "risk_score" in r])
         prev_date, prev = previous_scores(meta["as_of"])
         print(f"computed the previous ranking ({prev_date}) for day-over-day changes")
