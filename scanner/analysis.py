@@ -60,20 +60,49 @@ def one_row_per_day(panel: pd.DataFrame) -> pd.DataFrame:
     return p.drop(columns="_prio").reset_index(drop=True)
 
 
-def adjust_prices(g: pd.DataFrame) -> pd.DataFrame:
-    """Split/bonus-adjusted close/high/low (adj_*), using NSE's adjusted previous close.
+def adjust_prices(g: pd.DataFrame, actions: list | None = None) -> pd.DataFrame:
+    """Split/bonus-adjusted close/high/low/volume (adj_*), so a 1:1 bonus isn't read as a 50% crash.
 
-    On an ex-date NSE reports prev_close already adjusted (e.g. halved for a 1:1 bonus), so
-    prev_close / yesterday's close is the adjustment factor for every earlier day."""
+    actions: [(ex_date, factor, purpose)] from NSE's corporate-action lists (bc files). Each is applied
+    only if the price really gapped by roughly that factor on the ex-date (so a postponed action does
+    nothing). As a safety net for actions missing from NSE's lists, an overnight move of more than
+    -35% / +60% while market cap stayed within ±20% is treated as a corporate action too."""
     g = g.copy()
-    f = (g["prev_close"] / g["close"].shift(1)).astype(float)
-    f = f.where((f - 1).abs() > 0.02).fillna(1.0)          # only real corporate actions
-    f = f.where((f > 0.01) & (f < 100), 1.0)               # ignore garbage
-    # factor for day i = product of factors of all later days
-    adj = f[::-1].cumprod()[::-1].shift(-1).fillna(1.0).to_numpy()
+    n = len(g)
+    close = g["close"].to_numpy(dtype=float)
+    dates = g["date"].to_numpy()
+    factor = np.ones(n)
+    applied, used = [], set()
+    for ex, f, purpose in sorted(actions or []):
+        k = int(np.searchsorted(dates, np.datetime64(pd.Timestamp(ex))))
+        if k <= 0 or k >= n or k in used:
+            continue
+        if (pd.Timestamp(dates[k]) - pd.Timestamp(ex)).days > 10:
+            continue
+        r = close[k] / close[k - 1] if close[k - 1] > 0 else np.nan
+        if not (r == r) or abs(np.log(r / f)) > np.log(1.35):
+            continue  # price didn't gap as expected: action postponed / not effective
+        factor[:k] *= f
+        used.add(k)
+        applied.append({"date": _d(dates[k]), "factor": round(float(f), 4), "purpose": purpose})
+    if "mcap_cr" in g:
+        m = g["mcap_cr"].to_numpy(dtype=float)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            r = close[1:] / close[:-1]
+            mr = m[1:] / m[:-1]
+        for i in np.where(((r < 0.65) | (r > 1.6)) & (mr > 0.8) & (mr < 1.25))[0]:
+            k = int(i) + 1
+            if k in used:
+                continue
+            factor[:k] *= r[i]
+            used.add(k)
+            applied.append({"date": _d(dates[k]), "factor": round(float(r[i]), 4),
+                            "purpose": "Detected (price gap with unchanged market cap)"})
     for c in ("close", "high", "low"):
-        g[f"adj_{c}"] = g[c] * adj
-    g["adj_factor"] = adj
+        g[f"adj_{c}"] = g[c] * factor
+    g["adj_volume"] = g["volume"] / factor if "volume" in g else np.nan
+    g["adj_factor"] = factor
+    g.attrs["corporate_actions"] = sorted(applied, key=lambda x: x["date"])
     return g
 
 
@@ -158,7 +187,7 @@ def factor_circuits(g: pd.DataFrame, asof: pd.Timestamp, day_index: dict, w: flo
 
 def factor_volume(g: pd.DataFrame, asof: pd.Timestamp, w: float, cfg: dict) -> tuple[float, dict, list]:
     det, reasons, vol_pts, del_pts = {}, [], 0.0, 0.0
-    v = g["volume"].astype(float)
+    v = g["adj_volume"].astype(float)
     if v.notna().sum() >= 60:
         base = v.rolling(120, min_periods=20).median().shift(1)
         ratio = v / base
@@ -283,13 +312,13 @@ def analyze_delivery(g: pd.DataFrame) -> dict:
 
 def weekly_chart(g: pd.DataFrame) -> dict:
     """Weekly points (Friday-ending weeks) for the website charts."""
-    w = g.set_index("date").resample("W-FRI").agg({"adj_close": "last", "mcap_cr": "last", "volume": "sum"})
+    w = g.set_index("date").resample("W-FRI").agg({"adj_close": "last", "mcap_cr": "last", "adj_volume": "sum"})
     w = w[w["adj_close"].notna()]
     nz = lambda v, d: None if pd.isna(v) else round(float(v), d)
     return {"t": [d.strftime("%Y-%m-%d") for d in w.index],
             "close": [nz(v, 2) for v in w["adj_close"]],
             "mcap": [nz(v, 1) for v in w["mcap_cr"]],
-            "volume": [None if pd.isna(v) or v == 0 else int(v) for v in w["volume"]]}
+            "volume": [None if pd.isna(v) or v == 0 else int(v) for v in w["adj_volume"]]}
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -321,9 +350,10 @@ def load_fundamentals(path: Path) -> dict:
 # ═══════════════════════════════════════════════════════════════════════
 #  SCORING ONE STOCK / ALL STOCKS
 # ═══════════════════════════════════════════════════════════════════════
-def score_stock(g: pd.DataFrame, asof: pd.Timestamp, day_index: dict, promoter: float | None, cfg: dict) -> dict:
+def score_stock(g: pd.DataFrame, asof: pd.Timestamp, day_index: dict, promoter: float | None, cfg: dict,
+                actions: list | None = None) -> dict:
     W = cfg["weights"]
-    g = adjust_prices(g)
+    g = adjust_prices(g, actions)
     series = g["series"].iloc[-1]
     m_rows = g.dropna(subset=["mcap_cr"])
     cur_mcap = float(m_rows["mcap_cr"].iloc[-1]) if len(m_rows) and (asof - m_rows["date"].iloc[-1]).days <= 30 else None
@@ -346,7 +376,7 @@ def score_stock(g: pd.DataFrame, asof: pd.Timestamp, day_index: dict, promoter: 
         "risk_score": score, "factors": factors,
         "reasons": [{"factor": k, "points": round(p, 1), "text": t} for p, k, t in reasons],
         "pump_dump": out["pump_dump"][1], "volume_detail": out["volume"][1],
-        "circuit_analysis": circ,
+        "circuit_analysis": circ, "corporate_actions": g.attrs.get("corporate_actions", []),
         "g": g,  # kept for the descriptive analysis; removed before output
     }
 
@@ -373,7 +403,8 @@ def assign_levels(results: list[dict], cfg: dict) -> None:
 
 
 def analyze_all(panel: pd.DataFrame, names: dict, fundamentals: dict, cfg: dict,
-                recent_days: int = 5, detail: bool = True) -> tuple[list[dict], dict]:
+                recent_days: int = 5, detail: bool = True,
+                corp_actions: pd.DataFrame | None = None) -> tuple[list[dict], dict]:
     """Score every stock that traded in the last `recent_days` market days.
 
     detail=False skips the descriptive extras (used to compute the previous day's ranking quickly)."""
@@ -382,6 +413,10 @@ def analyze_all(panel: pd.DataFrame, names: dict, fundamentals: dict, cfg: dict,
     asof = pd.Timestamp(calendar[-1])
     day_index = {pd.Timestamp(t): i for i, t in enumerate(calendar)}
     recent = set(pd.Timestamp(t) for t in calendar[-recent_days:])
+    by_sym: dict = {}
+    if corp_actions is not None and not corp_actions.empty:
+        for sym, ex, f, purpose in zip(corp_actions["symbol"], corp_actions["ex_date"], corp_actions["factor"], corp_actions["purpose"]):
+            by_sym.setdefault(sym, []).append((ex, float(f), purpose))
     results = []
     for sym, g in panel.groupby("symbol", sort=True):
         g = g.sort_values("date").reset_index(drop=True)
@@ -392,7 +427,7 @@ def analyze_all(panel: pd.DataFrame, names: dict, fundamentals: dict, cfg: dict,
             results.append({**base, "error": f"Only {len(g)} trading days (needs {cfg['min_trading_days']})"})
             continue
         promoter = fundamentals.get(normalize_symbol(sym))
-        s = score_stock(g, asof, day_index, promoter, cfg)
+        s = score_stock(g, asof, day_index, promoter, cfg, by_sym.get(sym))
         gg = s.pop("g")
         res = {**base, **s, "promoter_holding": promoter,
                "date_from": _d(gg["date"].iloc[0]), "date_to": _d(gg["date"].iloc[-1]), "trading_days": int(len(gg))}

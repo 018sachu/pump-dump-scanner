@@ -6,7 +6,9 @@ Download NSE's daily files and save each trading day to store/daily/.
                                               # newest first, at most --max-days per run
     python fetch_nse.py --date 2026-11-27     # one day
     python fetch_nse.py --from 2026-11-01 --to 2026-11-27
-    python fetch_nse.py --upgrade 400         # add volume / adjusted prev close to up to 400 days saved
+    python fetch_nse.py --corp-actions 400    # read splits/bonuses (PR zip bc file) for up to 400 stored days
+                                              # not scanned yet - a one-time sweep of the history
+    python fetch_nse.py --upgrade 400         # add volume / prev close / trades to up to 400 days saved
                                               # before those columns existed (newest first)
 
 Days already saved, weekends, and days known to have had no trading (store/no_trading_days.json)
@@ -105,6 +107,8 @@ def fetch_day(d: date, no_trading: set[str], today: date) -> str:
     if pr_raw is not None:
         try:
             bandhits, mcap = nse.read_pr_zip(pr_raw)
+            nse.save_corp_actions(nse.read_corp_actions_from_zip(pr_raw))
+            mark_scanned([d])
         except Exception as e:
             pr_st = f"bad PR zip: {e}"
     bhav = nse.parse_bhavdata(bhav_raw)
@@ -115,8 +119,48 @@ def fetch_day(d: date, no_trading: set[str], today: date) -> str:
             f"{int((day['band'] != '').sum())} circuit hits" + ("" if pr_raw is not None else f" (no PR zip: {pr_st})"))
 
 
+def load_scanned() -> set[str]:
+    try:
+        return set(json.loads(nse.CORP_SCANNED.read_text()))
+    except Exception:
+        return set()
+
+
+def mark_scanned(days) -> None:
+    done = load_scanned() | {d.isoformat() for d in days}
+    nse.CORP_SCANNED.parent.mkdir(parents=True, exist_ok=True)
+    nse.CORP_SCANNED.write_text(json.dumps(sorted(done), indent=0))
+
+
+def corp_action_days(limit: int) -> None:
+    """Read the corporate-actions list (bc file) from the PR zip of stored days not scanned yet.
+
+    Each day's list shows actions coming up in the next few weeks, so scanning every trading day
+    of the history finds every split/bonus/consolidation in it."""
+    done = load_scanned()
+    todo = [d for d in reversed(nse.stored_days()) if d.isoformat() not in done]
+    if not todo:
+        return
+    print(f"corporate actions: {len(todo)} day(s) not scanned yet; doing {min(limit, len(todo))} now")
+    found, scanned = 0, []
+    for d in todo[:limit]:
+        raw, st = get(PR_PATH.format(dmy6=d.strftime("%d%m%y")), "zip")
+        if raw is None:
+            print(f"{d}: PR zip not available ({st})", flush=True)
+            continue
+        try:
+            found += nse.save_corp_actions(nse.read_corp_actions_from_zip(raw))
+            scanned.append(d)
+        except Exception as e:
+            print(f"{d}: corporate actions FAILED {e}", flush=True)
+        if len(scanned) % 50 == 0:
+            mark_scanned(scanned)
+    mark_scanned(scanned)
+    print(f"corporate actions: scanned {len(scanned)} day(s), {found} new split/bonus/consolidation record(s)")
+
+
 def upgrade_days(limit: int) -> None:
-    """Re-download just the bhavdata for stored days that predate the v2 columns."""
+    """Re-download just the bhavdata for stored days that predate the v2 columns (volume etc.)."""
     todo = [d for d in reversed(nse.stored_days()) if nse.needs_upgrade(d)]
     if not todo:
         return
@@ -150,6 +194,8 @@ def main() -> None:
     ap.add_argument("--to", dest="end", type=date.fromisoformat)
     ap.add_argument("--backfill", action="store_true", help="also fill the whole lookback window")
     ap.add_argument("--max-days", type=int, default=400, help="most days to download in one run (default 400)")
+    ap.add_argument("--corp-actions", type=int, default=0, metavar="N",
+                    help="also read splits/bonuses from the PR zip of up to N stored days not scanned yet")
     ap.add_argument("--upgrade", type=int, default=0, metavar="N",
                     help="also add volume/adjusted prices to up to N days stored before v2")
     args = ap.parse_args()
@@ -177,6 +223,8 @@ def main() -> None:
     save_no_trading(no_trading)
     if args.upgrade:
         upgrade_days(args.upgrade)
+    if args.corp_actions:
+        corp_action_days(args.corp_actions)
     print(f"store now has {len(nse.stored_days())} trading days")
 
 

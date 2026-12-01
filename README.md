@@ -56,7 +56,9 @@ Each stock gets up to 100 points from six warning signs. Weights and thresholds 
 | Promoter holding | 10 | over 80% → 10 · 70–80% → 5 (needs `inputs/fundamentals.csv`). |
 
 **Recent behaviour counts more:** the last 12 months count fully, 1–2 years ago half, and older events a quarter.
-**Prices are adjusted for splits and bonuses** using NSE's adjusted previous close, so a 1:10 split isn't read as a crash.
+**Prices are adjusted for splits, bonuses and consolidations** from NSE's corporate-action lists (the `bc` file in each
+day's PR zip, kept in `store/corporate_actions.csv`), so a 1:1 bonus isn't read as a 50% crash. Each action is applied only if the price
+really gapped by about that factor on the ex-date. As a safety net, an overnight halving while market cap stays flat is also treated as a corporate action.
 **Every stock gets plain-English reasons**, for example "Price rose 3.1x in ~4 months to a peak in Jun 2026, then fell 62%"
 or "17 upper circuits in a row (Jan 2026)".
 

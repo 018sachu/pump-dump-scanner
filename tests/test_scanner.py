@@ -97,14 +97,56 @@ def _panel(days, closes=None, bands=None, symbol="ABC", series="EQ", volume=None
     return pd.DataFrame(rows)
 
 
-def test_split_adjustment_uses_nse_adjusted_prev_close():
-    days = _calendar(6)
-    g = _panel(days, closes=[100, 102, 104, 52, 53, 54])     # 1:1 bonus on day 3
-    g.loc[3, "prev_close"] = 52.0                            # NSE reports yesterday's close halved
+def test_price_factor_reads_nse_purpose_text():
+    assert nse.price_factor("BONUS 1:1") == 0.5
+    assert nse.price_factor("BONUS 3:2") == pytest.approx(0.4)
+    assert nse.price_factor("FVSPLT FRM RS 10 TO RS 2") == pytest.approx(0.2)
+    assert nse.price_factor("FV SPLT FRM RS10 TO RE1") == pytest.approx(0.1)
+    assert nse.price_factor("FV CONSOLIDATION FRM RE 1 TO RS 10") == pytest.approx(10)
+    assert nse.price_factor("BONUS 1:1 / DIV RS 5") == 0.5
+    for p in ("INTDIV - RS 15 PER SH", "INTEREST PAYMENT", "RIGHTS 1:5 @ PREMIUM RS 10"):
+        assert nse.price_factor(p) is None
+
+
+def test_parse_corp_actions_keeps_share_count_changes(tmp_path):
+    raw = (b"SERIES,SYMBOL,SECURITY,RECORD_DT,BC_STRT_DT,BC_END_DT,EX_DT,ND_STRT_DT,ND_END_DT,PURPOSE\n"
+           b"EQ,SPAL,S. P. Apparels,2026-12-10,,,2026-12-10,,,FVSPLT FRM RS 10 TO RS 2\n"
+           b"BL,SPAL,S. P. Apparels,2026-12-10,,,2026-12-10,,,FVSPLT FRM RS 10 TO RS 2\n"
+           b"EQ,TECHM,Tech Mahindra,2026-10-23,,,2026-10-23,,,INTDIV - RS 15 PER SH\n"
+           b"EQ,RELIANCE,Reliance,28-OCT-2024,,,28-OCT-2024,,,BONUS 1:1\n"
+           b"N1,1003SCL32,Bond,2026-12-04,,,2026-12-04,,,INTEREST PAYMENT\n")
+    df = nse.parse_corp_actions(raw)
+    assert sorted(zip(df["symbol"], df["ex_date"], df["factor"])) == [("RELIANCE", "2024-10-28", 0.5), ("SPAL", "2026-12-10", 0.2)]
+    path = tmp_path / "ca.csv"
+    assert nse.save_corp_actions(df, path) == 2 and nse.save_corp_actions(df, path) == 0   # no duplicates
+    assert len(nse.load_corp_actions(path)) == 2
+
+
+def test_bonus_is_adjusted_not_read_as_a_crash():
+    days = _calendar(200)
+    closes = [100 + i * 0.1 for i in range(150)] + [57.5 + i * 0.05 for i in range(50)]    # 1:1 bonus on day 150
+    g = _panel(days, closes=closes, mcap=False)
+    raw = factor_pump_dump(adjust_prices(g), days[-1], 25, CFG)
+    a = adjust_prices(g, [(str(days[150].date()), 0.5, "BONUS 1:1")])
+    assert a.attrs["corporate_actions"] == [{"date": str(days[150].date()), "factor": 0.5, "purpose": "BONUS 1:1"}]
+    assert a["adj_close"].iloc[149] == pytest.approx(closes[149] / 2)
+    assert a["adj_volume"].iloc[0] == 2000                                                # volume scaled up too
+    assert factor_pump_dump(a, days[-1], 25, CFG)[1].get("drop_pct", 0) < 5
+    assert raw[1]["drop_pct"] > 40                                                        # unadjusted: fake crash
+
+
+def test_postponed_action_is_not_applied_and_market_cap_safety_net():
+    days = _calendar(60)
+    closes = [100.0] * 60
+    a = adjust_prices(_panel(days, closes=closes), [(str(days[30].date()), 0.5, "BONUS 1:1")])
+    assert a.attrs["corporate_actions"] == [] and (a["adj_factor"] == 1).all()          # no gap: not applied
+    g = _panel(days, closes=[100.0] * 30 + [20.0] * 30)                                   # 1:5 split, not in NSE's list
+    g["mcap_cr"] = 1000.0                                                                 # market cap unchanged
     a = adjust_prices(g)
-    assert list(a["adj_close"].round(2)) == [50, 51, 52, 52, 53, 54]
-    pts, det, _ = factor_pump_dump(a, days[-1], 25, CFG)
-    assert det == {} or det["drop_pct"] < 5                  # no fake 50% crash
+    assert a.attrs["corporate_actions"][0]["factor"] == pytest.approx(0.2)
+    assert a["adj_close"].iloc[0] == pytest.approx(20)
+    crash = _panel(days, closes=[100.0] * 30 + [20.0] * 30)                               # real crash: Mcap falls too
+    assert adjust_prices(crash).attrs["corporate_actions"] == []
 
 
 def test_pump_and_dump_shape_scores_and_explains():

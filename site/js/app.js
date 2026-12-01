@@ -280,7 +280,8 @@ async function stockView(file) {
           ${META.volume_data_from ? "" : "Volume data is still being collected, so the volume factor only uses delivery % for now."}</p></div>
     </div>
     <div class="card" style="margin-top:16px"><h2>Price, circuits and volume</h2><div class="chart" id="pc" style="margin-top:10px"></div>
-      <p class="legend">Weekly closing price, adjusted for splits and bonuses. ▲ weeks with upper circuits, ▼ weeks with lower circuits. Bars at the bottom show weekly volume.</p></div>
+      <p class="legend">Weekly closing price, adjusted for splits and bonuses. ▲ weeks with upper circuits, ▼ weeks with lower circuits. Bars at the bottom show weekly volume.</p>
+      ${(r.corporate_actions || []).length ? `<p class="legend"><b>Adjusted for:</b> ${r.corporate_actions.map((a) => `${esc(a.purpose)} on ${fdate(a.date)}`).join(" · ")}</p>` : ""}</div>
     <div class="card" style="margin-top:16px"><h2>Market cap</h2><div class="chart small" id="mc" style="margin-top:10px"></div>
       <p class="legend">NSE has published daily market cap since ${fdate(META.mcap_data_from)}.</p></div>
     <details class="more-data"><summary>Detailed numbers</summary>
@@ -350,7 +351,7 @@ function methodView() {
       <dt>Delivery %</dt><dd>The share of traded shares that actually changed hands, rather than being bought and sold within the day.</dd>
       <dt>Trade-for-trade (BE/BZ)</dt><dd>Segments where every trade must be settled by delivery, used by NSE for surveillance and non-compliant companies.</dd>
       <dt>SME (SM/ST)</dt><dd>NSE Emerge, the platform for small and medium companies.</dd>
-      <dt>Adjusted price</dt><dd>Old prices scaled for splits and bonuses, so a 1:10 split doesn't look like a 90% crash.</dd></dl></div>
+      <dt>Adjusted price</dt><dd>Old prices scaled for splits, bonuses and consolidations (from NSE's corporate-action lists), so a 1:1 bonus doesn't look like a 50% crash.</dd></dl></div>
     <div class="card"><h2 style="margin-bottom:10px">Data and limits</h2><ul>
       <li>From NSE's daily bhavcopy (prices, volume, delivery), the band-hit file (circuits) and the market-cap file.</li>
       <li>Market cap is available from ${fdate(META.mcap_data_from)}. ${META.volume_data_from ? `Volume from ${fdate(META.volume_data_from)}.` : "Volume is still being added to the history."}</li>
