@@ -43,6 +43,12 @@ def test_read_pr_zip_new_layout():
     assert mcap.set_index("symbol").loc["20MICRONS", "name"] == "20 MICRONS LTD"
 
 
+def test_parsers_accept_non_utf8_bytes():
+    # Seen in NSE's file for 2022-08-08: a stray 0x90 byte in a company name.
+    bad = b"SYMBOL,SERIES,SECURITY,HIGH/LOW\nABC,EQ,AB\x90C LTD,H\n"
+    assert list(nse.parse_bandhits(bad)["symbol"]) == ["ABC"]
+
+
 def test_read_pr_zip_old_layout_without_mcap():
     bh, mcap = nse.read_pr_zip((FX / "PR040121.zip").read_bytes())
     assert mcap is None

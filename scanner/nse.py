@@ -33,6 +33,9 @@ NAMES = STORE / "names.json"
 # Equity series worth scanning: EQ (normal), BE/BZ (trade-for-trade / surveillance), SM/ST (SME platform).
 # Bonds (GS, GB, N*), ETFs, REITs (RR) and InvITs (IV) are left out.
 EQUITY_SERIES = ("EQ", "BE", "BZ", "SM", "ST")
+# NSE's files are ASCII, but a few old ones contain stray non-UTF-8 bytes in company names.
+# latin-1 accepts every byte, so those files still parse instead of failing the whole day.
+CSV_ENCODING = "latin-1"
 COLUMNS = ["symbol", "series", "close", "high", "low", "deliv_pct", "mcap_cr", "band"]
 
 
@@ -62,14 +65,14 @@ def bhavdata_date(data: bytes) -> date | None:
 
     On market holidays NSE serves the previous trading day's file under the holiday's name,
     so this - not the file name - says which day the prices are really for."""
-    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True, nrows=5))
+    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True, encoding=CSV_ENCODING, nrows=5))
     d = pd.to_datetime(df[_col(df, "DATE1")], format="%d-%b-%Y", errors="coerce").dropna()
     return d.iloc[0].date() if len(d) else None
 
 
 def parse_bhavdata(data: bytes) -> pd.DataFrame:
     """sec_bhavdata_full CSV -> symbol, series, close, high, low, deliv_pct (equity series only)."""
-    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True))
+    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True, encoding=CSV_ENCODING))
     out = pd.DataFrame({
         "symbol": df[_col(df, "SYMBOL")].str.upper(),
         "series": df[_col(df, "SERIES")].str.upper(),
@@ -84,7 +87,7 @@ def parse_bhavdata(data: bytes) -> pd.DataFrame:
 
 def parse_mcap(data: bytes) -> pd.DataFrame:
     """mcapDDMMYYYY.csv -> symbol, series, name, mcap_cr."""
-    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True))
+    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True, encoding=CSV_ENCODING))
     out = pd.DataFrame({
         "symbol": df[_col(df, "Symbol")].str.upper(),
         "series": df[_col(df, "Series")].str.upper(),
@@ -96,7 +99,7 @@ def parse_mcap(data: bytes) -> pd.DataFrame:
 
 def parse_bandhits(data: bytes) -> pd.DataFrame:
     """bhDDMMYYYY.csv -> symbol, series, name, band ('H' upper circuit / 'L' lower circuit)."""
-    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True, index_col=False))
+    df = _clean(pd.read_csv(io.BytesIO(data), dtype=str, skipinitialspace=True, encoding=CSV_ENCODING, index_col=False))
     out = pd.DataFrame({
         "symbol": df[_col(df, "SYMBOL")].str.upper(),
         "series": df[_col(df, "SERIES")].str.upper(),
