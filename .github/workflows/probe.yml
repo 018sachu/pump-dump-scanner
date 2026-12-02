@@ -1,0 +1,22 @@
+# Temporary: checks NSE bhavcopy files with ISIN. Removed before merge.
+name: probe
+on:
+  push:
+    branches: [isin]
+    paths: [".github/workflows/probe.yml"]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
+          try() { code=$(curl -s -m 40 -A "$UA" -e https://www.nseindia.com/ -o f.zip -w '%{http_code}' "$1" || true); echo "== $code $(stat -c%s f.zip 2>/dev/null) $1"; if [ "$code" = 200 ]; then unzip -p f.zip 2>/dev/null | head -3 || head -c 300 f.zip; echo; fi; }
+          for h in https://nsearchives.nseindia.com https://nsearchives.nseindia.in; do
+            try "$h/content/cm/BhavCopy_NSE_CM_0_0_0_20261201_F_0000.csv.zip"
+            try "$h/content/cm/BhavCopy_NSE_CM_0_0_0_20240708_F_0000.csv.zip"
+            try "$h/content/cm/BhavCopy_NSE_CM_0_0_0_20230601_F_0000.csv.zip"
+            try "$h/content/historical/EQUITIES/2023/JUN/cm01JUN2023bhav.csv.zip"
+            try "$h/content/historical/EQUITIES/2021/JAN/cm04JAN2021bhav.csv.zip"
+            try "$h/content/historical/EQUITIES/2024/JUL/cm05JUL2024bhav.csv.zip"
+          done
