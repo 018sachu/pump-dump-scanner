@@ -11,10 +11,15 @@ const FLAGS = {
   circuits: ["Many circuits", (r) => r.factors.circuits >= 12.5],
   volume: ["Volume / delivery", (r) => r.factors.volume >= 8],
   micro: ["Micro-cap (< ₹500 Cr)", (r) => r.mcap_cr !== null && r.mcap_cr < 500],
-  surv: ["Trade-for-trade (BE/BZ)", (r) => r.series === "BE" || r.series === "BZ"],
+  promoter: ["Promoter selling", (r) => r.promoter_change !== null && r.promoter_change !== undefined && r.promoter_change <= -1],
+  surv: ["Exchange surveillance", (r) => r.factors.surveillance > 0],
+  fund: ["Price vs fundamentals", (r) => (r.factors.fundamentals || 0) >= 5],
   sme: ["SME platform", (r) => r.series === "SM" || r.series === "ST"],
   changed: ["Changed since last update", (r) => !!(r.change && (r.change.status === "newly_flagged" || r.change.status === "escalated"))],
 };
+const SURV_NAMES = { gsm: "GSM", esm: "ESM", asm_long: "Long-term ASM", asm_short: "Short-term ASM", sms: "Unsolicited SMS tips",
+  social_media: "Social-media promotion", bz_series: "BZ/SZ series", encumbered: "Promoter shares >50% encumbered", pledge: "Promoter pledge",
+  insolvency: "Insolvency process", default: "Default", few_traders: "< 100 unique traders (30 days)" };
 const STATUS_TEXT = { newly_flagged: "Newly flagged", escalated: "Risk up", eased: "Risk down", new_listing: "New" };
 
 // ── helpers ─────────────────────────────────────────────────────────────
@@ -276,7 +281,7 @@ async function stockView(file) {
       </div>
       <div class="card"><h2 style="margin-bottom:14px">Score breakdown</h2><div class="fbars">
         ${F.map((k) => `<div class="fbar"><span>${esc(labels[k])}</span><div class="track"><div class="fill" style="width:${(r.factors[k] / W[k]) * 100}%"></div></div><span class="v">${num(r.factors[k], 1)}/${W[k]}</span></div>`).join("")}</div>
-        <p class="legend">${r.promoter_holding === null || r.promoter_holding === undefined ? "Promoter holding isn't loaded yet, so that factor is 0 for every stock. " : ""}
+        <p class="legend">${(r.promoter_holding === null || r.promoter_holding === undefined) && !r.promoter_trades ? "No shareholding or promoter-trade data matched this company, so the promoter factor is 0. " : ""}
           ${META.volume_data_from ? "" : "Volume data is still being collected, so the volume factor only uses delivery % for now."}</p></div>
     </div>
     <div class="card" style="margin-top:16px"><h2>Price, circuits and volume</h2><div class="chart" id="pc" style="margin-top:10px"></div>
@@ -290,6 +295,19 @@ async function stockView(file) {
           <span>Last 12 months</span><span class="v">${num(c.last_12m)} (${num(c.upper_12m)} up / ${num(c.lower_12m)} down)</span>
           <span>Last 5 years</span><span class="v">${num(c.total)} (${num(c.upper)} up / ${num(c.lower)} down)</span>
           <span>Longest streak</span><span class="v">${c.max_streak ? `${num(c.max_streak)} days (${esc(c.max_streak_type)})` : "–"}</span></div>
+          ${r.shareholding ? `<h3 style="margin-top:16px">Promoter holding</h3>${tbl(r.shareholding.history.slice().reverse().map(([dt, pct]) => ({ date: fdate(dt), pct })), [["date", "As on"], ["pct", "Promoter %", 1, (v) => num(v, 2)]])}` : ""}
+          ${r.fundamentals ? `<h3 style="margin-top:16px">Fundamentals</h3><div class="kv">
+            <span>Annual sales</span><span class="v">${r.fundamentals.sales === null ? "–" : "₹" + num(r.fundamentals.sales, 1) + " Cr"}</span>
+            <span>PE (industry PE)</span><span class="v">${num(r.fundamentals.pe, 1)} (${num(r.fundamentals.industry_pe, 1)})</span>
+            <span>EPS</span><span class="v">${num(r.fundamentals.eps, 2)}</span>
+            <span>Price to book</span><span class="v">${num(r.fundamentals.pb, 1)}</span>
+            <span>Profit growth 3Y / latest quarter</span><span class="v">${num(r.fundamentals.profit_growth_3y, 1)}% / ${num(r.fundamentals.qtr_profit_growth, 1)}%</span>
+            ${r.fundamentals.industry ? `<span>Industry</span><span class="v">${esc(r.fundamentals.industry)}</span>` : ""}</div>` : ""}
+          ${r.promoter_trades && r.promoter_trades.trades.length ? `<h3 style="margin-top:16px">Promoter trades (last 12 months)</h3>
+            <p class="muted" style="font-size:13px;margin:0 0 6px">Sold ${num(r.promoter_trades.sold_pct, 2)}% · bought ${num(r.promoter_trades.bought_pct, 2)}%${r.promoter_trades.pledge_invoked_pct ? ` · pledge invoked ${num(r.promoter_trades.pledge_invoked_pct, 2)}%` : ""} (of the company, on the market)</p>
+            ${tbl(r.promoter_trades.trades.slice().reverse().slice(0, 15).map(([dt, k, pct, who]) => ({ date: fdate(dt), k: { market_sale: "Sold", market_buy: "Bought", pledge_invoked: "Pledge invoked" }[k] || k, pct, who })),
+              [["date", "Date"], ["k", "Trade"], ["pct", "% of co.", 1, (v) => num(v, 2)], ["who", "Promoter"]])}` : ""}
+          ${Object.keys(r.surveillance || {}).length ? `<h3 style="margin-top:16px">NSE surveillance today</h3><div class="kv">${Object.entries(r.surveillance).map(([k, v]) => `<span>${esc(SURV_NAMES[k] || k)}</span><span class="v">${v > 0 && v < 50 ? "stage " + v : "yes"}</span>`).join("")}</div>` : ""}
           <h3 style="margin-top:16px">Latest circuits</h3>${tbl((c.hits || []).slice(-15).reverse().map(([dt, f]) => ({ date: fdate(dt), f: f === "H" ? "Upper" : "Lower" })), [["date", "Date"], ["f", "Circuit"]])}</div>
         <div class="card"><h3>Yearly price (adjusted)</h3>${tbl(p.yearly_prices, [["year", "Year"], ["high", "High", 1, (v) => num(v, 2)], ["low", "Low", 1, (v) => num(v, 2)], ["var_pct", "Range %", 1, num]])}
           <h3 style="margin-top:16px">Yearly market cap (₹ Cr)</h3>${tbl(m.yearly_mcap, [["year", "Year"], ["peak_mcap", "Peak", 1, num], ["trough_mcap", "Trough", 1, num]])}
@@ -338,8 +356,17 @@ function methodView() {
       <tr><td>Volume &amp; delivery</td><td class="num">${W.volume}</td><td>Days with volume ${S.volume_spike_multiple}x+ the stock's usual level, and rallies where far fewer
         shares than usual were actually taken into delivery (a sign of speculative churn).</td></tr>
       <tr><td>Market-cap swing</td><td class="num">${W.mcap}</td><td>How far market cap swung between its 2-year high and low (full credit at ${S.mcap_var_threshold_pct}%).</td></tr>
-      <tr><td>Size &amp; surveillance</td><td class="num">${W.size}</td><td>Micro-caps and penny prices are easier to move. Trade-for-trade (BE/BZ) is an exchange surveillance measure, and SME stocks are thinly traded.</td></tr>
-      <tr><td>Promoter holding</td><td class="num">${W.promoter}</td><td>Very high promoter holding leaves little free float. ${META.fundamentals_loaded ? `Loaded for ${num(META.fundamentals_loaded)} stocks.` : "Not loaded yet, so 0 for every stock."}</td></tr>
+      <tr><td>Size</td><td class="num">${W.size}</td><td>Micro-caps, penny prices and SME-platform stocks are easier to move.</td></tr>
+      <tr><td>Promoter selling &amp; holding</td><td class="num">${W.promoter}</td><td>Promoters selling over the last year: net market sales from their SAST disclosures or the fall in quarterly
+        holding, plus shares sold by lenders after pledge invocation (full credit at ${S.promoter_drop_full_pp}% of the company; 25% extra when the selling happened around the price peak).
+        Also very high promoter holding (74%+), which leaves little free float.
+        ${META.promoter_trades && META.promoter_trades.transactions ? `Promoter trades loaded: ${num(META.promoter_trades.transactions)} up to ${fdate(META.promoter_trades.latest)}.` : ""}
+        ${META.shareholding && META.shareholding.matched ? `From NSE shareholding filings: ${num(META.shareholding.matched)} companies matched, latest quarter ${fdate(META.shareholding.latest_as_on)}.` : "Not loaded yet."}</td></tr>
+      <tr><td>Price vs fundamentals</td><td class="num">${W.fundamentals}</td><td>The price running far ahead of the business: almost no sales or a market cap many times annual sales, a PE several times its industry's,
+        a big 6-month rally while the company is loss-making or profits are falling, profit not backed by cash flow, or a very high price-to-book.
+        ${META.fundamentals_table ? `From a fundamentals export covering ${num(META.fundamentals_table)} companies.` : "Not loaded yet."}</td></tr>
+      <tr><td>Exchange surveillance</td><td class="num">${W.surveillance}</td><td>NSE's own measures on the stock today: GSM, ASM, ESM, trade-for-trade (BE/BZ), alerts about unsolicited SMS or social-media tips,
+        heavy promoter pledging and very few active traders. ${META.surveillance_date ? `${num(META.surveillance_flagged)} stocks flagged as of ${fdate(META.surveillance_date)}.` : ""}</td></tr>
       </tbody></table>
       <p class="muted" style="font-size:13px">Recent behaviour counts more: events in the last 12 months count fully, 1–2 years ago half, older ones a quarter.</p></div>
     <div class="card"><h2 style="margin-bottom:10px">Risk levels</h2>
@@ -349,6 +376,7 @@ function methodView() {
     <div class="card"><h2 style="margin-bottom:10px">Words used on this site</h2><dl class="gloss">
       <dt>Circuit</dt><dd>The exchange's daily price limit (e.g. 5%, 10%, 20%). A stock "hits a circuit" when it reaches the limit and can't trade beyond it that day.</dd>
       <dt>Delivery %</dt><dd>The share of traded shares that actually changed hands, rather than being bought and sold within the day.</dd>
+      <dt>GSM / ASM / ESM</dt><dd>NSE's surveillance frameworks (Graded, Additional and Enhanced Surveillance Measures). Stocks are put in them for unusual price or volume behaviour, with stricter trading rules at higher stages.</dd>
       <dt>Trade-for-trade (BE/BZ)</dt><dd>Segments where every trade must be settled by delivery, used by NSE for surveillance and non-compliant companies.</dd>
       <dt>SME (SM/ST)</dt><dd>NSE Emerge, the platform for small and medium companies.</dd>
       <dt>Adjusted price</dt><dd>Old prices scaled for splits, bonuses and consolidations (from NSE's corporate-action lists), so a 1:1 bonus doesn't look like a 50% crash.</dd></dl></div>

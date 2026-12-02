@@ -25,14 +25,20 @@ import json
 import time
 import urllib.error
 import urllib.request
+
+import pandas as pd
 from datetime import date, datetime, timedelta, timezone
 
+from scanner import fundamentals as fx
 from scanner import nse
 from scanner.config import load_config
 
 HOSTS = ["https://nsearchives.nseindia.in", "https://nsearchives.nseindia.com"]
 BHAV_PATH = "/products/content/sec_bhavdata_full_{dmy}.csv"
 PR_PATH = "/archives/equities/bhavcopy/pr/PR{dmy6}.zip"
+EQUITY_LIST_PATHS = ["/content/equities/EQUITY_L.csv", "/emerge/corporates/content/SME_EQUITY_L.csv"]
+SURVEILLANCE_PATH = "/content/cm/REG1_IND{dmy6}.csv"   # NSE's daily surveillance indicators (GSM/ASM/ESM...)
+KEEP_SURVEILLANCE_DAYS = 120
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                   "(KHTML, like Gecko) Chrome/130.0 Safari/537.36",
@@ -117,6 +123,50 @@ def fetch_day(d: date, no_trading: set[str], today: date) -> str:
     nse.update_names(nse.names_from(mcap, bandhits))
     return (f"ok: {len(day)} stocks, {int(day['mcap_cr'].notna().sum())} with Mcap, "
             f"{int((day['band'] != '').sum())} circuit hits" + ("" if pr_raw is not None else f" (no PR zip: {pr_st})"))
+
+
+def fetch_equity_list() -> None:
+    """NSE's official company lists (full names, for matching shareholding data to symbols)."""
+    frames = []
+    for path in EQUITY_LIST_PATHS:
+        raw, st = get(path, "csv")
+        if raw is None:
+            print(f"company list {path}: {st}")
+            continue
+        try:
+            frames.append(fx.parse_equity_list(raw))
+        except Exception as e:
+            print(f"company list {path}: FAILED {e}")
+    if frames:
+        new = pd.concat(frames).drop_duplicates("symbol", keep="first")
+        old = fx.load_equity_list()
+        both = pd.concat([new, old]).drop_duplicates("symbol", keep="first").sort_values("symbol")  # keep delisted names
+        fx.EQUITY_LIST.parent.mkdir(parents=True, exist_ok=True)
+        both.to_csv(fx.EQUITY_LIST, index=False, lineterminator="\n")
+        print(f"company list: {len(new)} companies")
+
+
+def fetch_surveillance(today: date) -> None:
+    """Today's surveillance indicators (or the most recent of the last few days)."""
+    d = today
+    for _ in range(6):
+        out = fx.SURVEILLANCE_DIR / f"{d.isoformat()}.csv"
+        if out.exists():
+            return
+        raw, st = get(SURVEILLANCE_PATH.format(dmy6=d.strftime("%d%m%y")), "csv")
+        if raw is not None:
+            try:
+                df = fx.parse_surveillance(raw)
+                fx.SURVEILLANCE_DIR.mkdir(parents=True, exist_ok=True)
+                df.to_csv(out, index=False, lineterminator="\n")
+                print(f"surveillance {d}: {len(df)} flagged symbols")
+                for old in sorted(fx.SURVEILLANCE_DIR.glob("*.csv"))[:-KEEP_SURVEILLANCE_DAYS]:
+                    old.unlink()
+            except Exception as e:
+                print(f"surveillance {d}: FAILED {e}")
+            return
+        d -= timedelta(days=1)
+    print("surveillance: no file in the last few days")
 
 
 def load_scanned() -> set[str]:
@@ -221,6 +271,8 @@ def main() -> None:
         except Exception as e:  # one bad file shouldn't stop the rest
             print(f"{d}: FAILED {e}", flush=True)
     save_no_trading(no_trading)
+    fetch_equity_list()
+    fetch_surveillance(today)
     if args.upgrade:
         upgrade_days(args.upgrade)
     if args.corp_actions:

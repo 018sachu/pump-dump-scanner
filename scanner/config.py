@@ -8,7 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULTS = {
     "lookback_years": 5,
     "min_trading_days": 60,
-    "weights": {"pump_dump": 25, "circuits": 25, "volume": 20, "mcap": 10, "size": 10, "promoter": 10},
+    "weights": {"pump_dump": 25, "circuits": 15, "volume": 15, "mcap": 5, "size": 5, "promoter": 15, "surveillance": 10,
+                "fundamentals": 10},
+    "promoter_drop_full_pp": 10,
     "pump_full_multiple": 3.0,
     "dump_full_drop": 0.5,
     "circuits_full_weighted": 30,

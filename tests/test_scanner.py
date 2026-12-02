@@ -12,8 +12,10 @@ import pytest
 from openpyxl import load_workbook
 
 from scanner import nse
-from scanner.analysis import (adjust_prices, analyze_all, factor_circuits, factor_pump_dump, factor_size,
-                              factor_volume, load_fundamentals, one_row_per_day)
+from scanner import fundamentals as fx
+from scanner.analysis import (adjust_prices, analyze_all, factor_circuits, factor_fundamentals, factor_promoter,
+                              factor_pump_dump, factor_size, factor_surveillance, factor_volume, load_fundamentals,
+                              load_fundamentals_table, one_row_per_day)
 from scanner.config import load_config
 
 FX = Path(__file__).parent / "fixtures"
@@ -205,10 +207,64 @@ def test_volume_spikes_and_low_delivery_rallies():
     assert factor_volume(no_volume, days[-1], 20, CFG)[0] == 0
 
 
-def test_size_and_surveillance():
-    pts, _, reasons = factor_size("BE", 80.0, 5.0, 10)
-    assert pts == 10 and len(reasons) == 3
-    assert factor_size("EQ", 50000.0, 2500.0, 10)[0] == 0
+def test_size():
+    pts, _, reasons = factor_size("SM", 80.0, 5.0, 5)
+    assert pts == 5 and len(reasons) == 3
+    assert factor_size("EQ", 50000.0, 2500.0, 5)[0] == 0
+
+
+def test_surveillance_flags_score_and_explain():
+    pts, det, reasons = factor_surveillance({"asm_long": 2, "sms": 0}, "EQ", 15)
+    assert pts == 15                                                       # 8 + 10 raw, capped
+    texts = " | ".join(t for _, t in reasons)
+    assert "long-term Additional Surveillance Measure (ASM), stage 2" in texts and "unsolicited SMS" in texts
+    assert factor_surveillance(None, "BE", 15)[0] == 3                      # trade-for-trade only
+    assert factor_surveillance(None, "EQ", 15)[0] == 0
+
+
+def test_parse_surveillance_file():
+    raw = (b"ScripCode,Symbol,Nse Exclusive,Status,Series,GSM,Long_Term_Additional_Surveillance_Measure (Long Term ASM),"
+           b"Unsolicited_SMS,Insolvency_Resolution_Process(IRP),Short_Term_Additional_Surveillance_Measure (Short Term ASM),"
+           b"Default,ICA,Filler4,Filler5,Pledge,Add-on_PB,Total Pledge,Social Media Platforms,ESM\n"
+           b"NA,CLEAN,N,A,EQ,100,100,100,100,100,100,100,,,100,100,100,100,100\n"
+           b"NA,SHADY,N,A,BE,1,2,0,100,100,100,100,,,100,100,100,100,100\n")
+    df = fx.parse_surveillance(raw)
+    assert list(df["symbol"]) == ["SHADY"]
+    assert (df.loc[0, "gsm"], df.loc[0, "asm_long"], df.loc[0, "sms"]) == (1, 2, 0)
+
+
+def test_shareholding_matching_and_change(tmp_path):
+    (tmp_path / "sh.csv").write_text(
+        '"COMPANY","PROMOTER & PROMOTER GROUP (A)","PUBLIC (B)","AS ON DATE"\n'
+        '"Abc Engg & Infra Limited","74.10","25.90","30-SEP-2026"\n'
+        '"Abc Engg & Infra Limited","70.00","30.00","31-MAR-2026"\n'
+        '"Abc Engg & Infra Limited","75.00","25.00","30-SEP-2025"\n'
+        '"Unknown Company Ltd","50","50","30-SEP-2026"\n', encoding="utf-8")
+    out, stats = fx.load_shareholding({"ABCENG": "ABC ENGINEERING AND INFRASTRUCTURE LTD"}, tmp_path)
+    assert stats["matched"] == 1 and stats["companies"] == 2
+    assert out["ABCENG"]["latest_pct"] == 74.1 and out["ABCENG"]["change_pp"] == pytest.approx(-0.9)
+
+
+def test_promoter_trades_and_selling_score(tmp_path):
+    hdr = ('"SYMBOL","COMPANY NAME","NAME(S) OF PROMOTER AND/OR PERSONS IN PROMOTER GROUP",'
+           '"SHARES ACQUIRED / DISPOSED -% OF TOTAL EQUITY SHARE CAPITAL OF TC","SHARES ACQUIRED / DISPOSED - TRANSACTION TYPE",'
+           '"DATE OF CREDIT/DEBIT OF SHARES IN DEPOSITORY ACCOUNT1/TRANSFER OF PHYSICAL SHARES","BROADCASTE DATE AND TIME"\n')
+    rows = ['"XYZ","Xyz Ltd","A","6.00","Sale of Shares - market","10-Jun-2026","12-Jun-2026 02:00"',
+            '"XYZ","Xyz Ltd","A","1.00","Acquisition of shares - market","20-Jun-2026","22-Jun-2026 02:00"',
+            '"XYZ","Xyz Ltd","B","5.00","Sale of Shares - offmarket","20-Jun-2026","22-Jun-2026 02:00"',
+            '"XYZ","Xyz Ltd","C","2.00","Sale of Shares - Pledge Invocation","01-Jul-2026","02-Jul-2026 02:00"',
+            '"XYZ","Xyz Ltd","A","9.00","Sale of Shares - market","10-Jun-2024","12-Jun-2024 02:00"']   # too old
+    (tmp_path / "t.csv").write_text(hdr + "\n".join(rows) + "\n", encoding="utf-8")
+    trades = fx.load_promoter_trades(tmp_path)
+    summ = fx.promoter_trade_summary(trades, "2026-12-01")["XYZ"]
+    assert (summ["sold_pct"], summ["bought_pct"], summ["net_sold_pct"], summ["pledge_invoked_pct"]) == (6.0, 1.0, 5.0, 2.0)
+    pts, det, reasons = factor_promoter(None, None, 15, CFG, summ, peak_date="2026-06-01")
+    assert det["selling_pp"] == 7.0
+    texts = [t for _, t in reasons]
+    assert any("Promoters sold 5.0% of the company on the market (Jun 2026), around the price peak" == t for t in texts)
+    assert any("pledged promoter shares" in t for t in texts)
+    far = factor_promoter(None, None, 15, CFG, summ, peak_date="2023-01-01")[0]
+    assert pts > far > 0                                                    # selling near the peak counts more
 
 
 def test_one_row_per_day_prefers_eq_series():
@@ -248,9 +304,25 @@ def test_analyze_all_skips_inactive_and_short_history():
     by = {r["symbol"]: r for r in results}
     assert set(by) == {"ABC", "NEW"} and "error" in by["NEW"]
     abc = by["ABC"]
-    assert abc["company"] == "Abc Ltd" and abc["factors"]["promoter"] == 5
+    assert abc["company"] == "Abc Ltd" and abc["factors"]["promoter"] == 3      # 72% holding: 70-74% band
     assert abc["circuit_analysis"]["max_streak"] == 2
     assert meta["as_of"] == str(days[-1].date())
+
+
+def test_price_vs_fundamentals(tmp_path):
+    p = tmp_path / "f.csv"
+    p.write_text("Name,NSE Code,Sales,Price to Earning,Industry PE,EPS,Price to book value,Profit growth 3Years,"
+                 "YOY Quarterly profit growth,Cash from operations to net profit,Market Capitalization,Promoter holding\n"
+                 "Hype Ltd,HYPE,0.4,,25,-1.2,20,-30,-50,,900,72\n"
+                 "Solid Ltd,SOLID,5000,18,22,40,3,15,10,1.1,9000,50\n")
+    table = load_fundamentals_table(p)
+    assert table["HYPE"]["sales"] == 0.4 and table["SOLID"]["pe"] == 18
+    pts, _, reasons = factor_fundamentals(table["HYPE"], 900.0, 1.5, 10)
+    texts = " | ".join(t for _, t in reasons)
+    assert pts == 8 and "Almost no sales" in texts and "loss-making" in texts and "book value" in texts
+    assert factor_fundamentals(table["SOLID"], 9000.0, 0.1, 10)[0] == 0
+    assert factor_fundamentals(None, 100.0, 2.0, 10)[0] == 0
+    assert load_fundamentals(p) == {"HYPE": 72.0, "SOLID": 50.0}
 
 
 def test_fundamentals_symbol_normalisation(tmp_path):
@@ -288,6 +360,10 @@ def test_build_writes_site_data_changes_and_excel(tmp_path, monkeypatch):
     monkeypatch.setattr(build, "API", tmp_path / "api")
     monkeypatch.setattr(build, "SCORES", tmp_path / "scores")
     monkeypatch.setattr(build, "FUNDAMENTALS", tmp_path / "none.csv")
+    for name in ("SHAREHOLDING_DIR", "PROMOTER_TRADES_DIR", "SURVEILLANCE_DIR"):
+        monkeypatch.setattr(fx, name, tmp_path / name.lower())
+    monkeypatch.setattr(fx, "EQUITY_LIST", tmp_path / "equity_list.csv")
+    monkeypatch.setattr(nse, "CORP_ACTIONS", tmp_path / "ca.csv")
     assert build.main() == 0
     api = tmp_path / "api"
     scores = json.loads((api / "scores.json").read_text())

@@ -1,17 +1,25 @@
 # inputs/
 
-Optional files you add by hand. GitHub picks them up on the next run.
+Files you download from NSE and upload here. GitHub picks them up on the next run (uploading starts one).
+Refresh them every quarter or so; old files can stay, since duplicates are ignored.
 
-## `fundamentals.csv` (promoter holding)
+## `shareholding/` — quarterly promoter holding
 
-Without this file every stock scores 0 of the 20 promoter-holding points.
+NSE → Companies → Corporate Filings → **Shareholding Pattern** → Equity → pick a date range → **Download (.csv)**.
+Upload the CSV(s) as they are (e.g. `CF-Shareholding-Pattern-equities-<from>-to-<to>.csv`).
+NSE caps a download at 10,000 rows, so for a whole year download two halves.
+Used for: promoter holding level, and the fall in promoter holding over the year.
 
-Needs two columns (header names are matched case-insensitively):
+## `promoter_trades/` — promoter buying and selling (SAST Regulation 29)
 
-| Column | Accepted header names | Example |
-|---|---|---|
-| NSE symbol | `Symbol`, `NSE Code`, `NSE Symbol` | `RELIANCE` |
-| Promoter holding % | `Promoter holding`, `Promoter holding %`, `Promoter holding (%)` | `50.3` |
+NSE → Companies → Corporate Filings → **Insider Trading / SAST** → *SAST Regulation 29* → pick a date range →
+**Download (.csv)** (`CF-SAST-SDD-Reg29-Promoter-equities-<date>.csv`). Download several ranges if needed.
+Used for: % of the company promoters sold on the market in the last 12 months, pledge invocations,
+and whether the selling happened around the price peak.
 
-Exports from Screener.in (a screen with the "Promoter holding" column) work as they are.
-Update it after each quarter's shareholding results.
+## `fundamentals.csv` — price vs fundamentals (and promoter holding fallback)
+
+A Screener-style export with an `NSE Code` column and any of: `Sales`, `Price to Earning`, `Industry PE`, `EPS`,
+`Price to book value`, `Profit growth 3Years`, `YOY Quarterly profit growth`, `Cash from operations to net profit`,
+`Market Capitalization`, `Promoter holding`. Refresh it after each results season (quarterly).
+Used for: the "Price vs fundamentals" factor, and promoter holding for companies not covered by `shareholding/`.
