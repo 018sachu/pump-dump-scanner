@@ -1,4 +1,4 @@
-# Temporary: finds NSE's company list and surveillance (ASM/GSM) files. Removed before merge.
+# Temporary: inspects NSE's surveillance-indicator file. Removed before merge.
 name: probe
 on:
   push:
@@ -11,12 +11,21 @@ jobs:
     steps:
       - run: |
           UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
-          try() { code=$(curl -s -m 40 -A "$UA" -e https://www.nseindia.com/ -b cj -c cj -o out -w '%{http_code}' "$1"); echo "== $code $(stat -c%s out 2>/dev/null) $1"; [ "$code" = 200 ] && head -c 600 out | head -4 && echo; }
-          for h in https://nsearchives.nseindia.com https://nsearchives.nseindia.in; do
-            for p in /content/equities/EQUITY_L.csv /emerge/corporates/content/SME_EQUITY_L.csv /content/equities/sec_list.csv \
-                     /content/cm/REG1_IND011226.csv /content/cm/REG_IND011226.csv /content/cm/REG1_IND01122026.csv /content/cm/REG_IND01122026.csv \
-                     /content/equities/asm_lt.csv /content/equities/ASM.csv /content/equities/GSM.csv; do try "$h$p"; done
-          done
-          echo "---- www.nseindia.com API with cookies"
-          try https://www.nseindia.com/
-          for p in /api/reportASM /api/reportGSM /api/reportESM; do try "https://www.nseindia.com$p"; done
+          get() { curl -s -m 40 -A "$UA" -e https://www.nseindia.com/ -o "$2" -w "%{http_code} $1\n" "https://nsearchives.nseindia.com$1" || true; }
+          get /content/cm/REG1_IND011226.csv r.csv
+          get /content/cm/REG1_IND020123.csv old2023.csv
+          get /content/cm/REG1_IND030124.csv old2024.csv
+          get /content/cm/REG_IND030122.csv old2022.csv
+          python3 - <<'PY'
+          import pandas as pd
+          df = pd.read_csv("r.csv", dtype=str)
+          df.columns = [c.strip() for c in df.columns]
+          print(len(df), "rows;", len(df.columns), "columns")
+          for c in df.columns[5:]:
+              vc = df[c].fillna("").str.strip().value_counts()
+              print(repr(c[:80]), dict(list(vc.items())[:8]))
+          for s in ("RELIANCE", "INDOTHAI", "TCIFINANCE", "CALSOFT", "VIVIMEDLAB"):
+              r = df[df["Symbol"].str.strip() == s]
+              print(s, r.iloc[:, 3:25].to_dict("records"))
+          PY
+          for f in old2023.csv old2024.csv old2022.csv; do echo "== $f $(stat -c%s $f)"; head -c 300 $f; echo; done
