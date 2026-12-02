@@ -13,6 +13,7 @@ const FLAGS = {
   micro: ["Micro-cap (< ₹500 Cr)", (r) => r.mcap_cr !== null && r.mcap_cr < 500],
   promoter: ["Promoter selling", (r) => r.promoter_change !== null && r.promoter_change !== undefined && r.promoter_change <= -1],
   surv: ["Exchange surveillance", (r) => r.factors.surveillance > 0],
+  fund: ["Price vs fundamentals", (r) => (r.factors.fundamentals || 0) >= 5],
   sme: ["SME platform", (r) => r.series === "SM" || r.series === "ST"],
   changed: ["Changed since last update", (r) => !!(r.change && (r.change.status === "newly_flagged" || r.change.status === "escalated"))],
 };
@@ -295,6 +296,13 @@ async function stockView(file) {
           <span>Last 5 years</span><span class="v">${num(c.total)} (${num(c.upper)} up / ${num(c.lower)} down)</span>
           <span>Longest streak</span><span class="v">${c.max_streak ? `${num(c.max_streak)} days (${esc(c.max_streak_type)})` : "–"}</span></div>
           ${r.shareholding ? `<h3 style="margin-top:16px">Promoter holding</h3>${tbl(r.shareholding.history.slice().reverse().map(([dt, pct]) => ({ date: fdate(dt), pct })), [["date", "As on"], ["pct", "Promoter %", 1, (v) => num(v, 2)]])}` : ""}
+          ${r.fundamentals ? `<h3 style="margin-top:16px">Fundamentals</h3><div class="kv">
+            <span>Annual sales</span><span class="v">${r.fundamentals.sales === null ? "–" : "₹" + num(r.fundamentals.sales, 1) + " Cr"}</span>
+            <span>PE (industry PE)</span><span class="v">${num(r.fundamentals.pe, 1)} (${num(r.fundamentals.industry_pe, 1)})</span>
+            <span>EPS</span><span class="v">${num(r.fundamentals.eps, 2)}</span>
+            <span>Price to book</span><span class="v">${num(r.fundamentals.pb, 1)}</span>
+            <span>Profit growth 3Y / latest quarter</span><span class="v">${num(r.fundamentals.profit_growth_3y, 1)}% / ${num(r.fundamentals.qtr_profit_growth, 1)}%</span>
+            ${r.fundamentals.industry ? `<span>Industry</span><span class="v">${esc(r.fundamentals.industry)}</span>` : ""}</div>` : ""}
           ${r.promoter_trades && r.promoter_trades.trades.length ? `<h3 style="margin-top:16px">Promoter trades (last 12 months)</h3>
             <p class="muted" style="font-size:13px;margin:0 0 6px">Sold ${num(r.promoter_trades.sold_pct, 2)}% · bought ${num(r.promoter_trades.bought_pct, 2)}%${r.promoter_trades.pledge_invoked_pct ? ` · pledge invoked ${num(r.promoter_trades.pledge_invoked_pct, 2)}%` : ""} (of the company, on the market)</p>
             ${tbl(r.promoter_trades.trades.slice().reverse().slice(0, 15).map(([dt, k, pct, who]) => ({ date: fdate(dt), k: { market_sale: "Sold", market_buy: "Bought", pledge_invoked: "Pledge invoked" }[k] || k, pct, who })),
@@ -354,6 +362,9 @@ function methodView() {
         Also very high promoter holding (74%+), which leaves little free float.
         ${META.promoter_trades && META.promoter_trades.transactions ? `Promoter trades loaded: ${num(META.promoter_trades.transactions)} up to ${fdate(META.promoter_trades.latest)}.` : ""}
         ${META.shareholding && META.shareholding.matched ? `From NSE shareholding filings: ${num(META.shareholding.matched)} companies matched, latest quarter ${fdate(META.shareholding.latest_as_on)}.` : "Not loaded yet."}</td></tr>
+      <tr><td>Price vs fundamentals</td><td class="num">${W.fundamentals}</td><td>The price running far ahead of the business: almost no sales or a market cap many times annual sales, a PE several times its industry's,
+        a big 6-month rally while the company is loss-making or profits are falling, profit not backed by cash flow, or a very high price-to-book.
+        ${META.fundamentals_table ? `From a fundamentals export covering ${num(META.fundamentals_table)} companies.` : "Not loaded yet."}</td></tr>
       <tr><td>Exchange surveillance</td><td class="num">${W.surveillance}</td><td>NSE's own measures on the stock today: GSM, ASM, ESM, trade-for-trade (BE/BZ), alerts about unsolicited SMS or social-media tips,
         heavy promoter pledging and very few active traders. ${META.surveillance_date ? `${num(META.surveillance_flagged)} stocks flagged as of ${fdate(META.surveillance_date)}.` : ""}</td></tr>
       </tbody></table>

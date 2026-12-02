@@ -17,7 +17,9 @@ NSE → Companies → Corporate Filings → **Insider Trading / SAST** → *SAST
 Used for: % of the company promoters sold on the market in the last 12 months, pledge invocations,
 and whether the selling happened around the price peak.
 
-## `fundamentals.csv` (optional, older format)
+## `fundamentals.csv` — price vs fundamentals (and promoter holding fallback)
 
-A CSV with `Symbol` (or `NSE Code`) and `Promoter holding` columns, e.g. a Screener.in export.
-Only used for stocks not covered by `shareholding/`.
+A Screener-style export with an `NSE Code` column and any of: `Sales`, `Price to Earning`, `Industry PE`, `EPS`,
+`Price to book value`, `Profit growth 3Years`, `YOY Quarterly profit growth`, `Cash from operations to net profit`,
+`Market Capitalization`, `Promoter holding`. Refresh it after each results season (quarterly).
+Used for: the "Price vs fundamentals" factor, and promoter holding for companies not covered by `shareholding/`.

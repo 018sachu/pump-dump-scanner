@@ -5,7 +5,7 @@
   "min_trading_days": 60,
 
   "_weights": "Points per factor (should add up to 100).",
-  "weights": {"pump_dump": 25, "circuits": 20, "volume": 15, "mcap": 5, "size": 5, "promoter": 15, "surveillance": 15},
+  "weights": {"pump_dump": 25, "circuits": 15, "volume": 15, "mcap": 5, "size": 5, "promoter": 15, "surveillance": 10, "fundamentals": 10},
 
   "_promoter_drop_full_pp": "Promoter selling: a fall in promoter holding of this many percentage points over ~a year earns full credit (from 1 point up).",
   "promoter_drop_full_pp": 10,

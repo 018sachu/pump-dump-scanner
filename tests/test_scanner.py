@@ -13,8 +13,9 @@ from openpyxl import load_workbook
 
 from scanner import nse
 from scanner import fundamentals as fx
-from scanner.analysis import (adjust_prices, analyze_all, factor_circuits, factor_promoter, factor_pump_dump,
-                              factor_size, factor_surveillance, factor_volume, load_fundamentals, one_row_per_day)
+from scanner.analysis import (adjust_prices, analyze_all, factor_circuits, factor_fundamentals, factor_promoter,
+                              factor_pump_dump, factor_size, factor_surveillance, factor_volume, load_fundamentals,
+                              load_fundamentals_table, one_row_per_day)
 from scanner.config import load_config
 
 FX = Path(__file__).parent / "fixtures"
@@ -306,6 +307,22 @@ def test_analyze_all_skips_inactive_and_short_history():
     assert abc["company"] == "Abc Ltd" and abc["factors"]["promoter"] == 3      # 72% holding: 70-74% band
     assert abc["circuit_analysis"]["max_streak"] == 2
     assert meta["as_of"] == str(days[-1].date())
+
+
+def test_price_vs_fundamentals(tmp_path):
+    p = tmp_path / "f.csv"
+    p.write_text("Name,NSE Code,Sales,Price to Earning,Industry PE,EPS,Price to book value,Profit growth 3Years,"
+                 "YOY Quarterly profit growth,Cash from operations to net profit,Market Capitalization,Promoter holding\n"
+                 "Hype Ltd,HYPE,0.4,,25,-1.2,20,-30,-50,,900,72\n"
+                 "Solid Ltd,SOLID,5000,18,22,40,3,15,10,1.1,9000,50\n")
+    table = load_fundamentals_table(p)
+    assert table["HYPE"]["sales"] == 0.4 and table["SOLID"]["pe"] == 18
+    pts, _, reasons = factor_fundamentals(table["HYPE"], 900.0, 1.5, 10)
+    texts = " | ".join(t for _, t in reasons)
+    assert pts == 8 and "Almost no sales" in texts and "loss-making" in texts and "book value" in texts
+    assert factor_fundamentals(table["SOLID"], 9000.0, 0.1, 10)[0] == 0
+    assert factor_fundamentals(None, 100.0, 2.0, 10)[0] == 0
+    assert load_fundamentals(p) == {"HYPE": 72.0, "SOLID": 50.0}
 
 
 def test_fundamentals_symbol_normalisation(tmp_path):

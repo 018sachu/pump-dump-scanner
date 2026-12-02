@@ -3,14 +3,17 @@
 Score (0-100), weights in config.json ("weights"):
 
     pump_dump     25  price multiplied within ~6 months, then crashed (or is still at the peak)
-    circuits      20  recency-weighted circuit count + longest recent same-direction streak
+    circuits      15  recency-weighted circuit count + longest recent same-direction streak
     volume        15  volume spikes vs the stock's own normal + rallies on unusually low delivery %
     mcap           5  market-cap swing over the last 2 years
     size           5  micro-cap, penny price, SME platform
     promoter      15  promoters selling their stake over the last year + very high holding
                       (from NSE shareholding-pattern exports in inputs/shareholding/)
-    surveillance  15  NSE's own measures: GSM, ASM, ESM, trade-for-trade, unsolicited SMS /
+    surveillance  10  NSE's own measures: GSM, ASM, ESM, trade-for-trade, unsolicited SMS /
                       social-media tips, heavy pledging, very few traders
+    fundamentals  10  price far ahead of the business: tiny sales vs market cap, PE far above the
+                      industry, a big rally while losing money / profits falling, weak cash flow
+                      (from a Screener-style export in inputs/fundamentals.csv)
 
 Recent behaviour counts more: events in the last 12 months count fully, 1-2 years ago half,
 older a quarter. Risk levels are relative: the top ~2% of stocks are CRITICAL, the next ~8% HIGH,
@@ -24,10 +27,10 @@ import numpy as np
 import pandas as pd
 
 SERIES_PRIORITY = {"EQ": 0, "BE": 1, "BZ": 2, "SM": 3, "ST": 4}
-FACTORS = ["pump_dump", "circuits", "volume", "mcap", "size", "promoter", "surveillance"]
+FACTORS = ["pump_dump", "circuits", "volume", "mcap", "size", "promoter", "surveillance", "fundamentals"]
 FACTOR_LABELS = {"pump_dump": "Pump & dump shape", "circuits": "Circuits", "volume": "Volume & delivery",
                  "mcap": "Market-cap swing", "size": "Size", "promoter": "Promoter selling & holding",
-                 "surveillance": "Exchange surveillance"}
+                 "surveillance": "Exchange surveillance", "fundamentals": "Price vs fundamentals"}
 LEVELS = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
 
 
@@ -404,6 +407,65 @@ def normalize_symbol(sym: str) -> str:
     return s.strip()
 
 
+def load_fundamentals_table(path: Path) -> dict:
+    """Screener-style export (NSE Code, Sales, Price to Earning, Industry PE, EPS, ...) -> {SYMBOL: {metric: value}}."""
+    df = pd.read_csv(path, dtype=str, encoding="utf-8-sig")
+    df.columns = [c.strip() for c in df.columns]
+    cols = {c.lower(): c for c in df.columns}
+    sym = next((cols[c] for c in ("nse code", "nse symbol", "symbol") if c in cols), None)
+    if not sym:
+        return {}
+    want = {"sales": "sales", "pe": "price to earning", "industry_pe": "industry pe", "eps": "eps",
+            "pb": "price to book value", "profit_growth_3y": "profit growth 3years",
+            "qtr_profit_growth": "yoy quarterly profit growth", "cfo_to_profit": "cash from operations to net profit",
+            "mcap": "market capitalization", "industry": "industry"}
+    out = {}
+    for _, r in df.iterrows():
+        s = normalize_symbol(r[sym]) if isinstance(r[sym], str) else None
+        if not s:
+            continue
+        rec = {}
+        for k, c in want.items():
+            if c in cols:
+                v = r[cols[c]]
+                rec[k] = v.strip() if k == "industry" and isinstance(v, str) else pd.to_numeric(v, errors="coerce")
+        out[s] = {k: (None if isinstance(v, float) and v != v else v) for k, v in rec.items()}
+    return out
+
+
+def factor_fundamentals(f: dict | None, mcap: float | None, ret_6m: float | None, w: float) -> tuple[float, dict, list]:
+    """Price running far ahead of the business. Raw points out of 10, scaled to w."""
+    if not f:
+        return 0.0, {}, []
+    reasons = []
+    sales = f.get("sales")
+    m = mcap if mcap is not None else f.get("mcap")
+    if m and sales is not None:
+        if sales < 1 and m >= 50:
+            reasons.append((4, f"Almost no sales (₹{sales:.1f} Cr a year) behind a {_cr(m)} market cap"))
+        elif sales > 0 and m / sales >= 20:
+            reasons.append((3, f"Market cap is {m / sales:,.0f}x annual sales ({_cr(m)} vs ₹{sales:,.1f} Cr)"))
+    pe, ipe, eps = f.get("pe"), f.get("industry_pe"), f.get("eps")
+    if pe and ipe and pe > 50 and pe > 3 * ipe:
+        reasons.append((3, f"PE of {pe:,.0f} vs {ipe:,.0f} for its industry"))
+    if ret_6m is not None and ret_6m >= 0.5:
+        losing = eps is not None and eps <= 0
+        falling = (f.get("qtr_profit_growth") is not None and f["qtr_profit_growth"] < 0) or \
+                  (f.get("profit_growth_3y") is not None and f["profit_growth_3y"] < 0)
+        if losing:
+            reasons.append((3, f"Price up {ret_6m:.0%} in 6 months while the company is loss-making"))
+        elif falling:
+            reasons.append((2, f"Price up {ret_6m:.0%} in 6 months while profits are falling"))
+    cfo = f.get("cfo_to_profit")
+    if cfo is not None and eps is not None and eps > 0 and cfo < 0.3:
+        reasons.append((1, "Reported profit isn't backed by operating cash flow"))
+    if f.get("pb") and f["pb"] > 15:
+        reasons.append((1, f"Price is {f['pb']:,.0f}x book value"))
+    raw = min(10, sum(p for p, _ in reasons))
+    scale = w / 10
+    return raw * scale, {}, [(p * scale, t) for p, t in sorted(reasons, key=lambda x: -x[0])]
+
+
 def load_fundamentals(path: Path) -> dict:
     """CSV with a symbol column (NSE Code / NSE Symbol / Symbol) and Promoter holding (%) -> {SYMBOL: pct}."""
     df = pd.read_csv(path)
@@ -424,7 +486,7 @@ def load_fundamentals(path: Path) -> dict:
 # ═══════════════════════════════════════════════════════════════════════
 def score_stock(g: pd.DataFrame, asof: pd.Timestamp, day_index: dict, promoter: float | None, cfg: dict,
                 actions: list | None = None, holding: dict | None = None, surveillance: dict | None = None,
-                trades: dict | None = None) -> dict:
+                trades: dict | None = None, fund: dict | None = None) -> dict:
     W = cfg["weights"]
     g = adjust_prices(g, actions)
     series = g["series"].iloc[-1]
@@ -440,6 +502,10 @@ def score_stock(g: pd.DataFrame, asof: pd.Timestamp, day_index: dict, promoter: 
     out["size"] = factor_size(series, cur_mcap, price, W["size"])
     out["promoter"] = factor_promoter(holding, promoter, W["promoter"], cfg, trades, out["pump_dump"][1].get("peak_date"))
     out["surveillance"] = factor_surveillance(surveillance, series, W["surveillance"])
+    c = g["adj_close"].to_numpy(dtype=float)
+    past = g[g["date"] <= asof - pd.Timedelta(days=182)]
+    ret_6m = float(c[-1] / past["adj_close"].iloc[-1] - 1) if len(past) and past["adj_close"].iloc[-1] > 0 else None
+    out["fundamentals"] = factor_fundamentals(fund, cur_mcap, ret_6m, W["fundamentals"])
 
     factors = {k: round(v[0], 1) for k, v in out.items()}
     reasons = sorted(((p, k, t) for k, v in out.items() for p, t in v[2]), key=lambda x: -x[0])
@@ -479,7 +545,8 @@ def assign_levels(results: list[dict], cfg: dict) -> None:
 def analyze_all(panel: pd.DataFrame, names: dict, fundamentals: dict, cfg: dict,
                 recent_days: int = 5, detail: bool = True,
                 corp_actions: pd.DataFrame | None = None, shareholding: dict | None = None,
-                surveillance: dict | None = None, promoter_trades: dict | None = None) -> tuple[list[dict], dict]:
+                surveillance: dict | None = None, promoter_trades: dict | None = None,
+                fundamentals_table: dict | None = None) -> tuple[list[dict], dict]:
     """Score every stock that traded in the last `recent_days` market days.
 
     detail=False skips the descriptive extras (used to compute the previous day's ranking quickly)."""
@@ -505,10 +572,11 @@ def analyze_all(panel: pd.DataFrame, names: dict, fundamentals: dict, cfg: dict,
         promoter = holding["latest_pct"] if holding else fundamentals.get(normalize_symbol(sym))
         flags = (surveillance or {}).get(sym)
         trades = (promoter_trades or {}).get(sym)
-        s = score_stock(g, asof, day_index, promoter, cfg, by_sym.get(sym), holding, flags, trades)
+        fund = (fundamentals_table or {}).get(normalize_symbol(sym))
+        s = score_stock(g, asof, day_index, promoter, cfg, by_sym.get(sym), holding, flags, trades, fund)
         gg = s.pop("g")
         res = {**base, **s, "promoter_holding": promoter, "shareholding": holding, "surveillance": flags or {},
-               "promoter_trades": trades,
+               "promoter_trades": trades, "fundamentals": fund,
                "date_from": _d(gg["date"].iloc[0]), "date_to": _d(gg["date"].iloc[-1]), "trading_days": int(len(gg))}
         if detail:
             m_rows = gg.dropna(subset=["mcap_cr"])

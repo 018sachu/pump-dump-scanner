@@ -24,7 +24,7 @@ import pandas as pd
 
 from scanner import fundamentals as fx
 from scanner import nse
-from scanner.analysis import FACTOR_LABELS, FACTORS, LEVELS, analyze_all, load_fundamentals
+from scanner.analysis import FACTOR_LABELS, FACTORS, LEVELS, analyze_all, load_fundamentals, load_fundamentals_table
 from scanner.config import ROOT, load_config
 from scanner.report import write_structured_excel
 
@@ -138,9 +138,10 @@ def main() -> int:
     panel = nse.load_days(start, end)
     print(f"loaded {panel['date'].nunique()} trading days ({start} .. {end}), {len(panel):,} rows")
 
-    fundamentals = {}
+    fundamentals, fund_table = {}, {}
     if FUNDAMENTALS.exists():
         fundamentals = load_fundamentals(FUNDAMENTALS)
+        fund_table = load_fundamentals_table(FUNDAMENTALS)
         print(f"promoter holding for {len(fundamentals)} symbols from inputs/fundamentals.csv")
     names = nse.load_names()
     eq = fx.load_equity_list()
@@ -157,7 +158,8 @@ def main() -> int:
 
     corp = nse.load_corp_actions()
     print(f"{len(corp)} split/bonus/consolidation records loaded")
-    extra = dict(corp_actions=corp, shareholding=shareholding, surveillance=surveillance, promoter_trades=trades)
+    extra = dict(corp_actions=corp, shareholding=shareholding, surveillance=surveillance, promoter_trades=trades,
+                 fundamentals_table=fund_table)
     results, meta = analyze_all(panel, display_names, fundamentals, cfg, **extra)
     scored = sorted((r for r in results if "risk_score" in r), key=lambda r: r["rank"])
     skipped = [r for r in results if "risk_score" not in r]
@@ -183,7 +185,8 @@ def main() -> int:
     levels = {lv: sum(1 for r in rows if r["level"] == lv) for lv in LEVELS}
     changes = {k: sum(1 for r in rows if r["change"].get("status") == k) for k in ("newly_flagged", "escalated", "eased")}
     meta.update(stocks=len(rows), skipped=len(skipped), levels=levels, changes=changes, compared_with=prev_date,
-                fundamentals_loaded=len(fundamentals) + len(shareholding), shareholding=sh_stats,
+                fundamentals_loaded=len(fundamentals) + len(shareholding), fundamentals_table=len(fund_table),
+                shareholding=sh_stats,
                 surveillance_date=surv_date, surveillance_flagged=len(surveillance),
                 promoter_trades={"transactions": int(len(trades_all)), "stocks": len(trades),
                                  "latest": str(trades_all["date"].max().date()) if len(trades_all) else None},
