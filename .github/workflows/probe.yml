@@ -12,6 +12,7 @@ jobs:
       - run: |
           UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
           get() { curl -s -m 40 -A "$UA" -e https://www.nseindia.com/ -o "$2" -w "%{http_code} $1\n" "https://nsearchives.nseindia.com$1" || true; }
+          pip -q install pandas
           get /content/cm/REG1_IND011226.csv r.csv
           get /content/cm/REG1_IND020123.csv old2023.csv
           get /content/cm/REG1_IND030124.csv old2024.csv
