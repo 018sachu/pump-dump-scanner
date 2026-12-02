@@ -1,0 +1,29 @@
+# Temporary: checks the ISIN sweep and symbol-change linking on real data. Removed before merge.
+name: trial
+on:
+  push:
+    branches: [isin]
+    paths: [".github/workflows/trial.yml"]
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+      - run: python fetch_nse.py --from 2026-11-28 --to 2026-11-28 --isin 400 | grep -v "^20" | tail -5
+      - run: python build.py
+      - run: |
+          python - <<'PY'
+          import json, pandas as pd
+          from scanner import nse
+          m = nse.load_isin_map(); a, f = nse.symbol_aliases(m)
+          print("pairs", len(m), "symbols", m.symbol.nunique(), "isins", m.isin.nunique(), "renames linked", len(a))
+          for cur, olds in list(f.items())[:25]: print("  ", olds, "->", cur)
+          s = json.load(open("site/api/v1/scores.json"))
+          print("rows with ISIN", sum(1 for r in s if r.get("isin")), "of", len(s), "; with former symbols", sum(1 for r in s if r.get("former_symbols")))
+          print([ (r["symbol"], r["isin"], r["former_symbols"]) for r in s if r.get("former_symbols")][:10])
+          PY

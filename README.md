@@ -76,6 +76,10 @@ the next 8% **HIGH** (25+), the next 20% **MEDIUM** (12+), and the rest **LOW**.
 * **Promoter holding and trades:** not in a daily NSE file. Upload NSE's shareholding-pattern and SAST Reg 29 exports
   to `inputs/` about once a quarter (see [inputs/README.md](inputs/README.md)). Company names are matched to symbols using
   NSE's official company lists (`store/equity_list.csv`, refreshed daily).
+* **ISIN:** from the bhavcopy (UDiFF format from 8 Jul 2024, the old `cm…bhav` format before), read every day and, once,
+  for weekly samples of the history. `store/isin_map.csv` keeps each symbol/ISIN pair with the first and last day seen.
+  It links companies that changed their NSE symbol, so the old symbol's history continues under the new one (shown as
+  "Formerly …"), and the fundamentals file is matched by ISIN first. ISIN is shown on stock pages, in the CSV and Excel.
 * **Surveillance:** NSE's `REG1_IND<ddmmyy>.csv` is fetched daily into `store/surveillance/` (last 120 days kept).
 
 ## One-time setup

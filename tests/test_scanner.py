@@ -325,6 +325,55 @@ def test_price_vs_fundamentals(tmp_path):
     assert load_fundamentals(p) == {"HYPE": 72.0, "SOLID": 50.0}
 
 
+def _zip(name, text):
+    import io, zipfile
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        z.writestr(name, text)
+    return b.getvalue()
+
+
+def test_isin_from_both_bhavcopy_formats():
+    udiff = _zip("BhavCopy.csv", "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,ClsPric\n"
+                                 "2026-12-01,2026-12-01,CM,NSE,STK,1,INE144J01027,20MICRONS,EQ,180\n"
+                                 "2026-12-01,2026-12-01,CM,NSE,STK,2,IN0020200104,SGBJUN28,GB,12500\n")
+    old = _zip("cm04JAN2021bhav.csv", "SYMBOL,SERIES,OPEN,CLOSE,TIMESTAMP,TOTALTRADES,ISIN,\n"
+                                      "20MICRONS,EQ,40.55,39.8,04-JAN-2021,1314,INE144J01027,\n")
+    assert nse.parse_isin_bhavcopy(udiff).values.tolist() == [["20MICRONS", "EQ", "INE144J01027"]]
+    assert nse.parse_isin_bhavcopy(old).values.tolist() == [["20MICRONS", "EQ", "INE144J01027"]]
+    assert nse.isin_bhavcopy_path(date(2024, 7, 8)).endswith("BhavCopy_NSE_CM_0_0_0_20240708_F_0000.csv.zip")
+    assert nse.isin_bhavcopy_path(date(2021, 1, 4)) == "/content/historical/EQUITIES/2021/JAN/cm04JAN2021bhav.csv.zip"
+
+
+def test_symbol_changes_linked_by_isin(tmp_path):
+    path = tmp_path / "isin.csv"
+    pairs = lambda rows: pd.DataFrame(rows, columns=["symbol", "isin"])
+    # OLDNAME renamed to NEWNAME (same ISIN); SPLITCO changed ISIN after a split (same symbol);
+    # TWIN1/TWIN2 share an ISIN but traded side by side (not a rename).
+    for d in _calendar(40, date(2025, 1, 1))[:20]:
+        nse.update_isin_map(d.date(), pairs([("OLDNAME", "INE000A01011"), ("SPLITCO", "INE000B01011"),
+                                             ("TWIN1", "INE000C01011"), ("TWIN2", "INE000C01011")]), path)
+    for d in _calendar(40, date(2025, 1, 1))[20:]:
+        nse.update_isin_map(d.date(), pairs([("NEWNAME", "INE000A01011"), ("SPLITCO", "INE000B01029"),
+                                             ("TWIN1", "INE000C01011"), ("TWIN2", "INE000C01011")]), path)
+    m = nse.load_isin_map(path)
+    aliases, former = nse.symbol_aliases(m)
+    assert aliases == {"OLDNAME": "NEWNAME"} and former == {"NEWNAME": ["OLDNAME"]}
+    assert nse.current_isin(m)["SPLITCO"] == "INE000B01029"
+
+
+def test_fundamentals_found_by_isin_after_symbol_change(tmp_path):
+    p = tmp_path / "f.csv"
+    p.write_text("Name,NSE Code,ISIN Code,Sales,Market Capitalization\nRenamed Ltd,OLDNAME,INE000A01011,0.2,500\n")
+    days = _calendar(80)
+    panel = _panel(days, symbol="NEWNAME")
+    results, _ = analyze_all(panel, {}, {}, CFG, fundamentals_table=load_fundamentals_table(p),
+                             isins={"NEWNAME": "INE000A01011"}, former_symbols={"NEWNAME": ["OLDNAME"]})
+    r = results[0]
+    assert r["isin"] == "INE000A01011" and r["former_symbols"] == ["OLDNAME"]
+    assert r["fundamentals"]["sales"] == 0.2 and r["factors"]["fundamentals"] > 0
+
+
 def test_fundamentals_symbol_normalisation(tmp_path):
     p = tmp_path / "fund.csv"
     p.write_text("NSE Code,Promoter holding\nabc-EQ,74.5\nXYZ,\n")
@@ -364,6 +413,7 @@ def test_build_writes_site_data_changes_and_excel(tmp_path, monkeypatch):
         monkeypatch.setattr(fx, name, tmp_path / name.lower())
     monkeypatch.setattr(fx, "EQUITY_LIST", tmp_path / "equity_list.csv")
     monkeypatch.setattr(nse, "CORP_ACTIONS", tmp_path / "ca.csv")
+    monkeypatch.setattr(nse, "ISIN_MAP", tmp_path / "isin_map.csv")
     assert build.main() == 0
     api = tmp_path / "api"
     scores = json.loads((api / "scores.json").read_text())

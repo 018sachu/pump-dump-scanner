@@ -19,7 +19,7 @@ and whether the selling happened around the price peak.
 
 ## `fundamentals.csv` — price vs fundamentals (and promoter holding fallback)
 
-A Screener-style export with an `NSE Code` column and any of: `Sales`, `Price to Earning`, `Industry PE`, `EPS`,
+A Screener-style export with an `NSE Code` (and ideally `ISIN Code`, matched first) column and any of: `Sales`, `Price to Earning`, `Industry PE`, `EPS`,
 `Price to book value`, `Profit growth 3Years`, `YOY Quarterly profit growth`, `Cash from operations to net profit`,
 `Market Capitalization`, `Promoter holding`. Refresh it after each results season (quarterly).
 Used for: the "Price vs fundamentals" factor, and promoter holding for companies not covered by `shareholding/`.

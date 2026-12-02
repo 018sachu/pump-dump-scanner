@@ -61,7 +61,8 @@ document.getElementById("quick").onsubmit = (e) => {
   e.preventDefault();
   const q = document.getElementById("quickInput").value.trim().toUpperCase();
   if (!q || !ROWS) return;
-  const hit = ROWS.find((r) => r.symbol === q) || ROWS.find((r) => r.symbol.startsWith(q)) || ROWS.find((r) => (r.name || "").toUpperCase().includes(q));
+  const hit = ROWS.find((r) => r.symbol === q) || ROWS.find((r) => r.isin === q) || ROWS.find((r) => (r.former_symbols || []).includes(q))
+    || ROWS.find((r) => r.symbol.startsWith(q)) || ROWS.find((r) => (r.name || "").toUpperCase().includes(q));
   if (hit) { location.hash = stockHref(hit); document.getElementById("quickInput").value = ""; }
   else location.hash = `#/stocks?q=${encodeURIComponent(q)}`;
 };
@@ -170,7 +171,8 @@ function writeParams() {
 }
 function filtered() {
   const q = ST.q.trim().toUpperCase(), max = parseFloat(ST.maxMcap);
-  let rows = ROWS.filter((r) => (!q || r.symbol.includes(q) || (r.name || "").toUpperCase().includes(q))
+  let rows = ROWS.filter((r) => (!q || r.symbol.includes(q) || (r.name || "").toUpperCase().includes(q) || (r.isin || "") === q
+      || (r.former_symbols || []).includes(q))
     && (!ST.levels.size || ST.levels.has(r.level)) && (!ST.series || r.series === ST.series)
     && (!(max > 0) || (r.mcap_cr !== null && r.mcap_cr <= max))
     && [...ST.flags].every((f) => FLAGS[f][1](r)));
@@ -193,7 +195,7 @@ function explorer(params) {
       <div class="frow"><span class="lbl">Risk</span>${LEVELS.map((l) => `<button class="pill ${ST.levels.has(l) ? "on" : ""}" data-level="${l}">${l[0] + l.slice(1).toLowerCase()}<span class="c">${num(META.levels[l])}</span></button>`).join("")}</div>
       <div class="frow"><span class="lbl">Signals</span>${Object.entries(FLAGS).map(([k, [label]]) => `<button class="pill ${ST.flags.has(k) ? "on" : ""}" data-flag="${k}">${esc(label)}</button>`).join("")}</div>
       <div class="fgrid">
-        <div class="wide"><label for="fq">Search</label><input id="fq" placeholder="Symbol or company name" value="${esc(ST.q)}"></div>
+        <div class="wide"><label for="fq">Search</label><input id="fq" placeholder="Symbol, company name or ISIN" value="${esc(ST.q)}"></div>
         <div><label for="fmx">Max market cap (₹ Cr)</label><input id="fmx" inputmode="decimal" placeholder="Any" value="${esc(ST.maxMcap)}"></div>
         <div><label for="fse">Series</label><select id="fse"><option value="">All</option>${series.map((s) => `<option ${s === ST.series ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></div>
         <div><button id="freset">Clear</button></div>
@@ -210,7 +212,7 @@ function explorer(params) {
     document.getElementById("rows").innerHTML = rows.slice(0, ST.shown).map((r) => `
       <tr class="link" data-f="${esc(r.file)}">
         <td class="num">${r.rank}</td>
-        <td><b>${esc(r.symbol)}</b>${r.series !== "EQ" ? `<span class="ser">${esc(r.series)}</span>` : ""}<div class="nm">${esc(r.name)}</div></td>
+        <td><b>${esc(r.symbol)}</b>${r.series !== "EQ" ? `<span class="ser">${esc(r.series)}</span>` : ""}<div class="nm" title="${esc(r.isin || "")}">${esc(r.name)}</div></td>
         <td>${lvl(r.level)}</td>
         <td class="num"><span class="bar"><i style="width:${r.score}%"></i></span>${num(r.score)}</td>
         <td class="why">${esc(r.reasons[0] || "No strong signals")}${r.reasons.length > 1 ? ` <span class="muted">+${r.reasons.length - 1} more</span>` : ""}</td>
@@ -239,9 +241,9 @@ function explorer(params) {
 }
 function downloadCSV(rows) {
   const F = META.factor_order, labels = META.factor_labels;
-  const head = ["Rank", "Symbol", "Company", "Series", "Risk level", "Score", ...F.map((k) => `${labels[k]} pts`), "Main reasons", "Market cap (Cr)", "Close", "Circuits 12M", "Change"];
+  const head = ["Rank", "Symbol", "ISIN", "Company", "Series", "Risk level", "Score", ...F.map((k) => `${labels[k]} pts`), "Main reasons", "Market cap (Cr)", "Close", "Circuits 12M", "Change"];
   const q = (v) => { const s = v === null || v === undefined ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  const lines = [head.map(q).join(",")].concat(rows.map((r) => [r.rank, r.symbol, r.name, r.series, r.level, r.score, ...F.map((k) => r.factors[k]),
+  const lines = [head.map(q).join(",")].concat(rows.map((r) => [r.rank, r.symbol, r.isin, r.name, r.series, r.level, r.score, ...F.map((k) => r.factors[k]),
     r.reasons.join(" | "), r.mcap_cr, r.close, r.circuits_12m, STATUS_TEXT[r.change?.status] || ""].map(q).join(",")));
   const url = URL.createObjectURL(new Blob(["﻿" + lines.join("\n")], { type: "text/csv" }));
   const a = Object.assign(document.createElement("a"), { href: url, download: `pump-dump-${META.as_of}.csv` });
@@ -271,7 +273,9 @@ async function stockView(file) {
       <div><div class="title"><h1>${esc(r.symbol)}</h1>${r.series !== "EQ" ? `<span class="ser">${esc(r.series)}</span>` : ""}<span class="muted">${esc(r.company)}</span></div>
         <div style="display:flex;gap:8px;align-items:center;margin-top:8px">${lvl(r.risk_label)} ${badge(ch)}
           ${ch.prev_level && ch.status ? `<span class="muted" style="font-size:13px">was ${esc(ch.prev_level)} on ${fdate(META.compared_with)}</span>` : ""}</div>
-        <div class="meta"><span>Close ₹${num(r.last_close, 2)}</span><span>Market cap ${cr(r.current_mcap_cr)}</span><span>Data to ${fdate(r.date_to)}</span></div></div>
+        <div class="meta"><span>Close ₹${num(r.last_close, 2)}</span><span>Market cap ${cr(r.current_mcap_cr)}</span><span>Data to ${fdate(r.date_to)}</span>
+          ${r.isin ? `<span>ISIN <span class="mono">${esc(r.isin)}</span></span>` : ""}
+          ${(r.former_symbols || []).length ? `<span>Formerly ${r.former_symbols.map(esc).join(", ")}</span>` : ""}</div></div>
       <div style="text-align:right"><div class="big">${num(r.risk_score)}</div><div class="muted" style="font-size:13px">risk score · #${r.rank} of ${num(META.stocks)}</div></div>
     </div>
     <div class="cols">

@@ -8,6 +8,8 @@ Download NSE's daily files and save each trading day to store/daily/.
     python fetch_nse.py --from 2026-11-01 --to 2026-11-27
     python fetch_nse.py --corp-actions 400    # read splits/bonuses (PR zip bc file) for up to 400 stored days
                                               # not scanned yet - a one-time sweep of the history
+    python fetch_nse.py --isin 400            # read symbol/ISIN pairs from the bhavcopy for ~weekly samples
+                                              # of the stored history (one-time sweep)
     python fetch_nse.py --upgrade 400         # add volume / prev close / trades to up to 400 days saved
                                               # before those columns existed (newest first)
 
@@ -118,6 +120,7 @@ def fetch_day(d: date, no_trading: set[str], today: date) -> str:
         except Exception as e:
             pr_st = f"bad PR zip: {e}"
     bhav = nse.parse_bhavdata(bhav_raw)
+    fetch_isin_day(d)
     day = nse.combine_day(bhav, bandhits, mcap)
     nse.write_day(d, day)
     nse.update_names(nse.names_from(mcap, bandhits))
@@ -167,6 +170,36 @@ def fetch_surveillance(today: date) -> None:
             return
         d -= timedelta(days=1)
     print("surveillance: no file in the last few days")
+
+
+def fetch_isin_day(d: date) -> bool:
+    """Record the day's symbol <-> ISIN pairs from the bhavcopy."""
+    raw, st = get(nse.isin_bhavcopy_path(d), "zip")
+    if raw is None:
+        print(f"{d}: ISIN bhavcopy not available ({st})", flush=True)
+        return False
+    try:
+        nse.update_isin_map(d, nse.parse_isin_bhavcopy(raw))
+        done = set(json.loads(nse.ISIN_SCANNED.read_text())) if nse.ISIN_SCANNED.exists() else set()
+        nse.ISIN_SCANNED.write_text(json.dumps(sorted(done | {d.isoformat()}), indent=0))
+        return True
+    except Exception as e:
+        print(f"{d}: ISIN bhavcopy FAILED {e}", flush=True)
+        return False
+
+
+def isin_days(limit: int, every: int = 5) -> None:
+    """One-time sweep: ISINs for every `every`-th stored trading day (about weekly) not done yet.
+    Symbol changes are rare and are linked through a shared ISIN, so weekly samples are enough."""
+    done = set(json.loads(nse.ISIN_SCANNED.read_text())) if nse.ISIN_SCANNED.exists() else set()
+    days = nse.stored_days()
+    sample = [d for i, d in enumerate(days) if i % every == 0 or i == len(days) - 1]
+    todo = [d for d in reversed(sample) if d.isoformat() not in done]
+    if not todo:
+        return
+    print(f"ISIN: {len(todo)} sampled day(s) to read; doing {min(limit, len(todo))} now")
+    ok = sum(fetch_isin_day(d) for d in todo[:limit])
+    print(f"ISIN: read {ok} day(s); map has {len(nse.load_isin_map())} symbol/ISIN pairs")
 
 
 def load_scanned() -> set[str]:
@@ -244,6 +277,8 @@ def main() -> None:
     ap.add_argument("--to", dest="end", type=date.fromisoformat)
     ap.add_argument("--backfill", action="store_true", help="also fill the whole lookback window")
     ap.add_argument("--max-days", type=int, default=400, help="most days to download in one run (default 400)")
+    ap.add_argument("--isin", type=int, default=0, metavar="N",
+                    help="also read symbol/ISIN pairs for up to N sampled (weekly) stored days not done yet")
     ap.add_argument("--corp-actions", type=int, default=0, metavar="N",
                     help="also read splits/bonuses from the PR zip of up to N stored days not scanned yet")
     ap.add_argument("--upgrade", type=int, default=0, metavar="N",
@@ -277,6 +312,8 @@ def main() -> None:
         upgrade_days(args.upgrade)
     if args.corp_actions:
         corp_action_days(args.corp_actions)
+    if args.isin:
+        isin_days(args.isin)
     print(f"store now has {len(nse.stored_days())} trading days")
 
 

@@ -415,6 +415,7 @@ def load_fundamentals_table(path: Path) -> dict:
     sym = next((cols[c] for c in ("nse code", "nse symbol", "symbol") if c in cols), None)
     if not sym:
         return {}
+    isin_col = next((cols[c] for c in ("isin code", "isin") if c in cols), None)
     want = {"sales": "sales", "pe": "price to earning", "industry_pe": "industry pe", "eps": "eps",
             "pb": "price to book value", "profit_growth_3y": "profit growth 3years",
             "qtr_profit_growth": "yoy quarterly profit growth", "cfo_to_profit": "cash from operations to net profit",
@@ -429,7 +430,10 @@ def load_fundamentals_table(path: Path) -> dict:
             if c in cols:
                 v = r[cols[c]]
                 rec[k] = v.strip() if k == "industry" and isinstance(v, str) else pd.to_numeric(v, errors="coerce")
-        out[s] = {k: (None if isinstance(v, float) and v != v else v) for k, v in rec.items()}
+        rec = {k: (None if isinstance(v, float) and v != v else v) for k, v in rec.items()}
+        out[s] = rec
+        if isin_col and isinstance(r[isin_col], str) and r[isin_col].strip():
+            out["ISIN:" + r[isin_col].strip().upper()] = rec   # also findable by ISIN
     return out
 
 
@@ -546,7 +550,8 @@ def analyze_all(panel: pd.DataFrame, names: dict, fundamentals: dict, cfg: dict,
                 recent_days: int = 5, detail: bool = True,
                 corp_actions: pd.DataFrame | None = None, shareholding: dict | None = None,
                 surveillance: dict | None = None, promoter_trades: dict | None = None,
-                fundamentals_table: dict | None = None) -> tuple[list[dict], dict]:
+                fundamentals_table: dict | None = None, isins: dict | None = None,
+                former_symbols: dict | None = None) -> tuple[list[dict], dict]:
     """Score every stock that traded in the last `recent_days` market days.
 
     detail=False skips the descriptive extras (used to compute the previous day's ranking quickly)."""
@@ -564,7 +569,9 @@ def analyze_all(panel: pd.DataFrame, names: dict, fundamentals: dict, cfg: dict,
         g = g.sort_values("date").reset_index(drop=True)
         if pd.Timestamp(g["date"].iloc[-1]) not in recent:
             continue  # delisted / suspended / not trading any more
-        base = {"symbol": sym, "company": names.get(sym, ""), "series": g["series"].iloc[-1]}
+        isin = (isins or {}).get(sym)
+        base = {"symbol": sym, "company": names.get(sym, ""), "series": g["series"].iloc[-1], "isin": isin,
+                "former_symbols": (former_symbols or {}).get(sym, [])}
         if len(g) < cfg["min_trading_days"]:
             results.append({**base, "error": f"Only {len(g)} trading days (needs {cfg['min_trading_days']})"})
             continue
@@ -572,7 +579,9 @@ def analyze_all(panel: pd.DataFrame, names: dict, fundamentals: dict, cfg: dict,
         promoter = holding["latest_pct"] if holding else fundamentals.get(normalize_symbol(sym))
         flags = (surveillance or {}).get(sym)
         trades = (promoter_trades or {}).get(sym)
-        fund = (fundamentals_table or {}).get(normalize_symbol(sym))
+        ft = fundamentals_table or {}
+        fund = (ft.get("ISIN:" + isin) if isin else None) or ft.get(normalize_symbol(sym)) \
+            or next((ft[o] for o in (former_symbols or {}).get(sym, []) if o in ft), None)
         s = score_stock(g, asof, day_index, promoter, cfg, by_sym.get(sym), holding, flags, trades, fund)
         gg = s.pop("g")
         res = {**base, **s, "promoter_holding": promoter, "shareholding": holding, "surveillance": flags or {},
