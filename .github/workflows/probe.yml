@@ -1,0 +1,22 @@
+# Temporary: finds NSE's company list and surveillance (ASM/GSM) files. Removed before merge.
+name: probe
+on:
+  push:
+    branches: [promoter-surveillance]
+    paths: [".github/workflows/probe.yml"]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
+          try() { code=$(curl -s -m 40 -A "$UA" -e https://www.nseindia.com/ -b cj -c cj -o out -w '%{http_code}' "$1"); echo "== $code $(stat -c%s out 2>/dev/null) $1"; [ "$code" = 200 ] && head -c 600 out | head -4 && echo; }
+          for h in https://nsearchives.nseindia.com https://nsearchives.nseindia.in; do
+            for p in /content/equities/EQUITY_L.csv /emerge/corporates/content/SME_EQUITY_L.csv /content/equities/sec_list.csv \
+                     /content/cm/REG1_IND011226.csv /content/cm/REG_IND011226.csv /content/cm/REG1_IND01122026.csv /content/cm/REG_IND01122026.csv \
+                     /content/equities/asm_lt.csv /content/equities/ASM.csv /content/equities/GSM.csv; do try "$h$p"; done
+          done
+          echo "---- www.nseindia.com API with cookies"
+          try https://www.nseindia.com/
+          for p in /api/reportASM /api/reportGSM /api/reportESM; do try "https://www.nseindia.com$p"; done
