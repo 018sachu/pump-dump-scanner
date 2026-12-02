@@ -49,11 +49,12 @@ Each stock gets up to 100 points from six warning signs. Weights and thresholds 
 | Factor | Points | What it looks for |
 |---|---|---|
 | Pump & dump shape | 25 | Price multiplied within ~6 months (full credit at 3x) and then fell (full at −50%). A run-up that hasn't crashed yet earns half. |
-| Circuits | 25 | Recency-weighted count of upper/lower circuits, plus the longest run of same-direction circuits on consecutive trading days. |
-| Volume & delivery | 20 | Days with volume 5x+ the stock's 120-day median, and rallies (+5% days) where delivery % is far below the stock's usual. |
-| Market-cap swing | 10 | 2-year market-cap high vs low (full credit at a 500% swing). |
-| Size & surveillance | 10 | Micro-cap (< ₹100 / 500 / 1,000 Cr), penny price (< ₹10 / 20), trade-for-trade (BE/BZ), SME platform (SM/ST). |
-| Promoter holding | 10 | over 80% → 10 · 70–80% → 5 (needs `inputs/fundamentals.csv`). |
+| Circuits | 20 | Recency-weighted count of upper/lower circuits, plus the longest run of same-direction circuits on consecutive trading days. |
+| Volume & delivery | 15 | Days with volume 5x+ the stock's 120-day median, and rallies (+5% days) where delivery % is far below the stock's usual. |
+| Market-cap swing | 5 | 2-year market-cap high vs low (full credit at a 500% swing). |
+| Size | 5 | Micro-cap (< ₹100 / 500 / 1,000 Cr), penny price (< ₹10 / 20), SME platform (SM/ST). |
+| Promoter selling & holding | 15 | Promoters selling over the last 12 months: net market sales from SAST Reg 29 disclosures or the fall in quarterly holding, plus pledge invocations (full credit at 10% of the company, 25% extra around the price peak). Also very high holding (74%+). Needs files in `inputs/` (see [inputs/README.md](inputs/README.md)). |
+| Exchange surveillance | 15 | NSE's own measures today, from its daily surveillance-indicator file: GSM, ASM (long/short term), ESM, BE/BZ, unsolicited-SMS and social-media alerts, pledged/encumbered promoter shares, insolvency, very few traders. |
 
 **Recent behaviour counts more:** the last 12 months count fully, 1–2 years ago half, and older events a quarter.
 **Prices are adjusted for splits, bonuses and consolidations** from NSE's corporate-action lists (the `bc` file in each
@@ -71,8 +72,10 @@ the next 8% **HIGH** (25+), the next 20% **MEDIUM** (12+), and the rest **LOW**.
 * **Prices, volume, delivery %, circuits:** the full 5 years. NSE's files go back well before that.
 * **Market cap:** NSE added the daily Mcap file to its PR zip in early 2024, so Mcap swings are measured from then
   on. The window grows by one day every trading day.
-* **Promoter holding:** not published in a daily NSE file. Add `inputs/fundamentals.csv`
-  (see [inputs/README.md](inputs/README.md)). Until then, every stock gets 0 of those 20 points.
+* **Promoter holding and trades:** not in a daily NSE file. Upload NSE's shareholding-pattern and SAST Reg 29 exports
+  to `inputs/` about once a quarter (see [inputs/README.md](inputs/README.md)). Company names are matched to symbols using
+  NSE's official company lists (`store/equity_list.csv`, refreshed daily).
+* **Surveillance:** NSE's `REG1_IND<ddmmyy>.csv` is fetched daily into `store/surveillance/` (last 120 days kept).
 
 ## One-time setup
 

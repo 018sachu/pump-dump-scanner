@@ -22,6 +22,7 @@ from datetime import timedelta
 
 import pandas as pd
 
+from scanner import fundamentals as fx
 from scanner import nse
 from scanner.analysis import FACTOR_LABELS, FACTORS, LEVELS, analyze_all, load_fundamentals
 from scanner.config import ROOT, load_config
@@ -32,6 +33,14 @@ FUNDAMENTALS = ROOT / "inputs" / "fundamentals.csv"
 SCORES = ROOT / "store" / "scores"
 KEEP_SCORE_FILES = 60
 LEVEL_RANK = {lv: i for i, lv in enumerate(reversed(LEVELS))}  # LOW 0 .. CRITICAL 3
+MODEL_VERSION = 3  # bump when the scoring logic changes, so "what changed" compares like with like
+
+
+def model_id(cfg: dict) -> str:
+    """Identifies the scoring rules: comparing rankings made under different rules would show fake changes."""
+    import hashlib
+    keys = {k: v for k, v in cfg.items() if k not in ("excel_chart_top",)}
+    return f"v{MODEL_VERSION}-" + hashlib.sha1(json.dumps(keys, sort_keys=True).encode()).hexdigest()[:8]
 
 
 def file_key(symbol: str) -> str:
@@ -40,23 +49,26 @@ def file_key(symbol: str) -> str:
 
 
 # ── score history (for "what changed since the last update") ─────────────
-def save_scores(date: str, scored: list[dict], root=None) -> None:
+def save_scores(date: str, scored: list[dict], root=None, model: str = "") -> None:
     root = root or SCORES
     root.mkdir(parents=True, exist_ok=True)
-    df = pd.DataFrame([{"symbol": r["symbol"], "score": r["risk_score"], "level": r["risk_label"], "rank": r["rank"]}
-                       for r in scored])
+    df = pd.DataFrame([{"symbol": r["symbol"], "score": r["risk_score"], "level": r["risk_label"], "rank": r["rank"],
+                        "model": model} for r in scored])
     with open(root / f"{date}.csv.gz", "wb") as fh, gzip.GzipFile(fileobj=fh, mode="wb", mtime=0, filename="") as gz:
         gz.write(df.to_csv(index=False, lineterminator="\n").encode())
     for old in sorted(root.glob("*.csv.gz"))[:-KEEP_SCORE_FILES]:
         old.unlink()
 
 
-def previous_scores(before: str, root=None) -> tuple[str | None, dict]:
+def previous_scores(before: str, root=None, model: str | None = None) -> tuple[str | None, dict]:
+    """The latest saved ranking before `before`, if it was made with the same scoring rules."""
     root = root or SCORES
     files = sorted(p for p in root.glob("*.csv.gz") if p.name[:10] < before) if root.exists() else []
     if not files:
         return None, {}
     df = pd.read_csv(files[-1])
+    if model is not None and ("model" not in df or str(df["model"].iloc[0]) != model):
+        return None, {}
     return files[-1].name[:10], {s: (sc, lv, rk) for s, sc, lv, rk in zip(df["symbol"], df["score"], df["level"], df["rank"])}
 
 
@@ -88,6 +100,8 @@ def table_row(r: dict) -> dict:
         "pump_multiple": pd_.get("multiple"), "drop_pct": pd_.get("drop_pct"),
         "volume_spikes_12m": r.get("volume_detail", {}).get("volume_spike_days_12m"),
         "promoter_pct": r.get("promoter_holding"), "deliv_pct": d.get("latest_year_avg"),
+        "promoter_change": -(r.get("promoter_detail") or {}).get("selling_pp", 0) or (r.get("shareholding") or {}).get("change_pp"),
+        "surveillance": sorted((r.get("surveillance") or {}).keys()),
         "change": r.get("change", {}),
     }
     if r["risk_label"] in ("CRITICAL", "HIGH") and chart.get("close"):
@@ -129,25 +143,39 @@ def main() -> int:
         fundamentals = load_fundamentals(FUNDAMENTALS)
         print(f"promoter holding for {len(fundamentals)} symbols from inputs/fundamentals.csv")
     names = nse.load_names()
+    eq = fx.load_equity_list()
+    full_names = dict(zip(eq["symbol"], eq["name"])) if not eq.empty else {}
+    display_names = {**names, **full_names}             # NSE's full company names where known
+    shareholding, sh_stats = fx.load_shareholding({**names, **full_names})
+    if sh_stats.get("files"):
+        print(f"shareholding: {sh_stats}")
+    trades_all = fx.load_promoter_trades()
+    trades = fx.promoter_trade_summary(trades_all, end)
+    print(f"promoter trades: {len(trades_all)} market/pledge transactions, {len(trades)} stocks in the last year")
+    surveillance, surv_date = fx.latest_surveillance()
+    print(f"surveillance flags for {len(surveillance)} symbols ({surv_date})")
 
     corp = nse.load_corp_actions()
     print(f"{len(corp)} split/bonus/consolidation records loaded")
-    results, meta = analyze_all(panel, names, fundamentals, cfg, corp_actions=corp)
+    extra = dict(corp_actions=corp, shareholding=shareholding, surveillance=surveillance, promoter_trades=trades)
+    results, meta = analyze_all(panel, display_names, fundamentals, cfg, **extra)
     scored = sorted((r for r in results if "risk_score" in r), key=lambda r: r["rank"])
     skipped = [r for r in results if "risk_score" not in r]
     print(f"scored {len(scored)} stocks, skipped {len(skipped)}")
 
     # what changed since the previous trading day's ranking (computed once if there's no saved one)
-    prev_date, prev = previous_scores(meta["as_of"])
+    model = model_id(cfg)
+    prev_date, prev = previous_scores(meta["as_of"], model=model)
     if prev_date is None and panel["date"].nunique() > cfg["min_trading_days"]:
+        # no previous ranking under these rules (first run, or the scoring changed): recompute it
         before = panel[panel["date"] < panel["date"].max()]
-        p_results, p_meta = analyze_all(before, names, fundamentals, cfg, detail=False, corp_actions=corp)
-        save_scores(p_meta["as_of"], [r for r in p_results if "risk_score" in r])
-        prev_date, prev = previous_scores(meta["as_of"])
-        print(f"computed the previous ranking ({prev_date}) for day-over-day changes")
+        p_results, p_meta = analyze_all(before, display_names, fundamentals, cfg, detail=False, **extra)
+        save_scores(p_meta["as_of"], [r for r in p_results if "risk_score" in r], model=model)
+        prev_date, prev = previous_scores(meta["as_of"], model=model)
+        print(f"computed the previous ranking ({prev_date}) under the current rules ({model})")
     for r in scored:
         r["change"] = change_of(r, prev)
-    save_scores(meta["as_of"], scored)
+    save_scores(meta["as_of"], scored, model=model)
 
     if API.exists():
         shutil.rmtree(API)
@@ -155,10 +183,14 @@ def main() -> int:
     levels = {lv: sum(1 for r in rows if r["level"] == lv) for lv in LEVELS}
     changes = {k: sum(1 for r in rows if r["change"].get("status") == k) for k in ("newly_flagged", "escalated", "eased")}
     meta.update(stocks=len(rows), skipped=len(skipped), levels=levels, changes=changes, compared_with=prev_date,
-                fundamentals_loaded=len(fundamentals), factor_labels=FACTOR_LABELS, factor_order=FACTORS,
+                fundamentals_loaded=len(fundamentals) + len(shareholding), shareholding=sh_stats,
+                surveillance_date=surv_date, surveillance_flagged=len(surveillance),
+                promoter_trades={"transactions": int(len(trades_all)), "stocks": len(trades),
+                                 "latest": str(trades_all["date"].max().date()) if len(trades_all) else None},
+                factor_labels=FACTOR_LABELS, factor_order=FACTORS,
                 settings={k: cfg[k] for k in ("weights", "levels", "lookback_years", "min_trading_days",
                                               "pump_full_multiple", "dump_full_drop", "volume_spike_multiple",
-                                              "mcap_var_threshold_pct")})
+                                              "mcap_var_threshold_pct", "promoter_drop_full_pp")})
     dump(API / "meta.json", clean(meta))
     dump(API / "scores.json", clean(rows))
     for r in scored:

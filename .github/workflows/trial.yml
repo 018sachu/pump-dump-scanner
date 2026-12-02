@@ -1,0 +1,28 @@
+# Temporary: checks company list + surveillance download, name matching and the build. Removed before merge.
+name: trial
+on:
+  push:
+    branches: [promoter-surveillance]
+    paths: [".github/workflows/trial.yml"]
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+      - run: python fetch_nse.py --from 2026-11-28 --to 2026-11-28
+      - run: python build.py
+      - run: |
+          python - <<'PY'
+          import json
+          m = json.load(open("site/api/v1/meta.json")); s = json.load(open("site/api/v1/scores.json"))
+          print({k: m.get(k) for k in ("shareholding", "promoter_trades", "surveillance_date", "surveillance_flagged", "levels", "changes")})
+          for r in s[:12]:
+              print(f"#{r['rank']} {r['symbol']} {r['score']} {r['level']} surv={r['surveillance']} {r['factors']}")
+              for t in r["reasons"]: print("    -", t)
+          print("with surveillance points:", sum(1 for r in s if r["factors"]["surveillance"] > 0))
+          PY
