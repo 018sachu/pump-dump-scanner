@@ -3,7 +3,7 @@
 **A daily, automated screen of every NSE-listed stock for pump-and-dump warning signs: big market-cap swings, repeated
 circuits (price-band hits) and very high promoter holding. Built only from NSE's free public end-of-day files.**
 
-**Live: https://pump-dump-scanner.pages.dev** (after the one-time Cloudflare setup below)
+**Live: https://scanner.nextsession.in** (also https://pump-dump-scanner.pages.dev). Part of [nextsession.in](https://nextsession.in).
 
 [![tests](https://github.com/018sachu/pump-dump-scanner/actions/workflows/tests.yml/badge.svg)](https://github.com/018sachu/pump-dump-scanner/actions/workflows/tests.yml)
 [![update](https://github.com/018sachu/pump-dump-scanner/actions/workflows/update.yml/badge.svg)](https://github.com/018sachu/pump-dump-scanner/actions/workflows/update.yml)
