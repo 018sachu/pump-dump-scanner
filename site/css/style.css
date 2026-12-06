@@ -1,7 +1,7 @@
-/* Minimal theme: warm neutrals, hairlines instead of boxes, serif headings, one red accent. */
+/* Minimal theme shared with nextsession.in: white, hairlines instead of boxes, serif headings, orange accent. */
 :root {
-  --bg: #fafaf8; --panel: #fafaf8; --ink: #141413; --ink2: #45443f; --dim: #85837b; --line: #e7e5df; --chip: #f0efea;
-  --accent: #c8402f; --accent-soft: transparent; --link: #141413; --blue: #45443f; --up: #c8402f; --down: #2f7d55;
+  --bg: #ffffff; --panel: #ffffff; --ink: #16140f; --ink2: #4a463e; --dim: #8a857a; --line: #ece8e1; --chip: #faf8f5;
+  --accent: #e8590c; --accent-soft: transparent; --link: #141413; --blue: #45443f; --up: #c8402f; --down: #2f7d55;
   --crit: #c8402f; --crit-bg: transparent; --high: #c7752a; --high-bg: transparent;
   --med: #a8892f; --med-bg: transparent; --low: #85837b; --low-bg: transparent;
   --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Charter, "Bitstream Charter", Georgia, serif;
@@ -10,8 +10,8 @@
   --shadow: none;
 }
 [data-theme="dark"] {
-  --bg: #0b0b0a; --panel: #0b0b0a; --ink: #ecebe6; --ink2: #b9b7ae; --dim: #77756e; --line: #23221f; --chip: #17171a;
-  --accent: #ef7d68; --link: #ecebe6; --blue: #b9b7ae; --up: #ef7d68; --down: #7fd3a0;
+  --bg: #0c0b0a; --panel: #0c0b0a; --ink: #efece6; --ink2: #b8b3a8; --dim: #7c776d; --line: #25221e; --chip: #131210;
+  --accent: #fb8a3c; --link: #ecebe6; --blue: #b9b7ae; --up: #ef7d68; --down: #7fd3a0;
   --crit: #ef7d68; --high: #e6a462; --med: #d6bf6a; --low: #77756e;
 }
 * { box-sizing: border-box; }
@@ -47,7 +47,8 @@ input:focus, select:focus { outline: none; border-bottom-color: var(--ink); }
 nav { display: flex; gap: 28px; flex: 1; }
 nav a { color: var(--dim); font-size: 13.5px; white-space: nowrap; padding: 4px 0; border-bottom: 1px solid transparent; }
 nav a:hover { color: var(--ink); }
-nav a.on { color: var(--ink); border-bottom-color: var(--ink); }
+nav a.on { color: var(--ink); border-bottom-color: var(--accent); }
+nav a:hover { color: var(--accent); }
 .quick { width: 200px; }
 .quick input { padding: 6px 0; font-size: 13.5px; }
 button.icon { border: 0; padding: 6px; font-size: 15px; line-height: 1; color: var(--dim); }
