@@ -103,13 +103,13 @@ async function loadBase() {
 // ── Today ───────────────────────────────────────────────────────────────
 function stockCard(r) {
   return `<a class="scard" href="${stockHref(r)}">
-    <div class="row1"><div style="min-width:0"><div class="sym">${esc(r.symbol)}${r.series !== "EQ" ? `<span class="ser">${esc(r.series)}</span>` : ""}</div>
-      <div class="nm">${esc(r.name)}</div></div>
-      <div class="scorebox"><div class="n">${num(r.score)}</div><div class="of">#${r.rank} of ${num(META.stocks)}</div></div></div>
-    <div>${lvl(r.level)} ${badge(r.change)}</div>
-    ${spark(r.spark)}
-    <ul>${r.reasons.slice(0, 2).map((t) => `<li>${esc(t)}</li>`).join("")}</ul>
-    <div class="foot"><span>${cr(r.mcap_cr)}</span><span>Close ₹${num(r.close, 2)}</span></div></a>`;
+    <span class="rank">${String(r.rank).padStart(2, "0")}</span>
+    <div style="min-width:0"><div class="sym">${esc(r.symbol)}${r.series !== "EQ" ? `<span class="ser">${esc(r.series)}</span>` : ""}</div>
+      <div class="nm">${esc(r.name)}</div><div>${lvl(r.level)} ${badge(r.change)}</div></div>
+    <div class="spark-cell">${spark(r.spark)}</div>
+    <div><ul>${r.reasons.slice(0, 2).map((t) => `<li>${esc(t)}</li>`).join("")}</ul>
+      <div class="foot">${cr(r.mcap_cr)} · Close ₹${num(r.close, 2)}</div></div>
+    <div class="scorebox"><div class="n">${num(r.score)}</div></div></a>`;
 }
 
 function todayView() {
@@ -120,11 +120,11 @@ function todayView() {
   const eased = ROWS.filter((r) => r.change && r.change.status === "eased");
   app.innerHTML = `
     <section class="hero">
-      <div><h1>Today's pump &amp; dump suspects</h1>
+      <div><h1>Today's pump &amp; dump <em>suspects.</em></h1>
         <p class="lede">Every NSE stock, re-scored each weekday evening on six warning signs: sharp run-ups followed by crashes,
           repeated circuits, abnormal volume, market-cap swings, tiny size and exchange surveillance. Click any stock to see why.</p></div>
       <div class="card">
-        <div class="muted" style="font-size:13px">Data as of <b style="color:var(--ink)">${fdate(META.as_of)}</b> · ${num(total)} stocks screened</div>
+        <div class="muted" style="font-size:13px">${num(total)} NSE stocks screened · data as of ${fdate(META.as_of)}</div>
         <div class="levelbar" role="img" aria-label="Share of stocks per risk level">${LEVELS.map((l) => `<span class="${l}" style="width:${L[l] / total * 100}%"></span>`).join("")}</div>
         <div class="levelkeys">${LEVELS.map((l) => `<a href="#/stocks?level=${l}">${lvl(l)} <b>${num(L[l])}</b></a>`).join("")}</div>
       </div>
@@ -252,7 +252,7 @@ function downloadCSV(rows) {
 function friday(s) { const d = new Date(s + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + (5 - d.getUTCDay() + 7) % 7); return d.toISOString().slice(0, 10); }
 function makeChart(el) {
   return LightweightCharts.createChart(el, {
-    autoSize: true, layout: { background: { color: "transparent" }, textColor: css("--dim"), fontFamily: "IBM Plex Sans" },
+    autoSize: true, layout: { background: { color: "transparent" }, textColor: css("--dim"), fontFamily: getComputedStyle(document.body).fontFamily },
     grid: { vertLines: { visible: false }, horzLines: { color: css("--line") } },
     rightPriceScale: { borderColor: css("--line") }, timeScale: { borderColor: css("--line") }, handleScroll: false, handleScale: false,
   });
@@ -336,7 +336,7 @@ async function stockView(file) {
   pc.timeScale().fitContent();
   const mcd = chd.t.map((t, i) => ({ time: t, value: chd.mcap[i] })).filter((x) => x.value !== null);
   const mc = makeChart(document.getElementById("mc"));
-  mc.addAreaSeries({ lineColor: css("--blue"), topColor: "rgba(37,99,235,.25)", bottomColor: "rgba(37,99,235,0)", lineWidth: 2, priceLineVisible: false }).setData(mcd);
+  mc.addAreaSeries({ lineColor: css("--blue"), topColor: "rgba(133,131,123,.18)", bottomColor: "rgba(133,131,123,0)", lineWidth: 2, priceLineVisible: false }).setData(mcd);
   mc.timeScale().fitContent();
   window.scrollTo(0, 0);
 }
