@@ -45,16 +45,10 @@ function spark(values) {
 
 // ── theme ───────────────────────────────────────────────────────────────
 const themeBtn = document.getElementById("themeBtn");
-const isDark = () => (document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark";
-const setIcon = () => ((b)=>{const d=document.documentElement.dataset.theme==="dark";const t=d?"Switch to light mode":"Switch to dark mode";b.setAttribute("aria-label",t);b.title=t;})(themeBtn);
-themeBtn.onclick = () => {
-  const dark = (document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark";
-  document.documentElement.dataset.theme = dark ? "light" : "dark";
-  try { localStorage.setItem("pd-theme", document.documentElement.dataset.theme); } catch (e) { /* private mode */ }
-  setIcon(); route();
-};
-if (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.theme = "dark";
-setIcon();
+const themeLabel = (b) => { const t = document.documentElement.dataset.theme === "dark" ? "Switch to light mode" : "Switch to dark mode"; b.setAttribute("aria-label", t); b.title = t; };
+themeBtn.onclick = () => { window.nsTheme.set(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); themeLabel(themeBtn); route(); };
+document.addEventListener("ns-theme", () => { themeLabel(themeBtn); route(); });
+themeLabel(themeBtn);
 
 // ── quick search in the header ──────────────────────────────────────────
 document.getElementById("quick").onsubmit = (e) => {
