@@ -46,7 +46,7 @@ function spark(values) {
 // ── theme ───────────────────────────────────────────────────────────────
 const themeBtn = document.getElementById("themeBtn");
 const isDark = () => (document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark";
-const setIcon = () => { themeBtn.textContent = isDark() ? "☀" : "☾"; };
+const setIcon = () => ((b)=>{const d=document.documentElement.dataset.theme==="dark";const t=d?"Switch to light mode":"Switch to dark mode";b.setAttribute("aria-label",t);b.title=t;})(themeBtn);
 themeBtn.onclick = () => {
   const dark = (document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark";
   document.documentElement.dataset.theme = dark ? "light" : "dark";
