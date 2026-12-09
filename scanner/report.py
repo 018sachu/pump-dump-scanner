@@ -30,7 +30,7 @@ def write_structured_excel(results: list, out_path: str, global_mcap_start=None,
         ws_summary.cell(1, 1, scan_period).font = Font(bold=True, italic=True)
         
     summary_cols = [
-        ("Rank", "rank", 7), ("Symbol", "symbol", 14), ("Company", "company", 25),
+        ("Rank", "rank", 7), ("Symbol", "symbol", 14), ("ISIN", "isin", 14), ("Company", "company", 25),
         ("Risk Score", "risk_score", 11), ("Risk Level", "risk_label", 11),
         ("Why flagged", "why_text", 75), ("Change", "change.status", 14),
         ("Pump & Dump pts", "factors.pump_dump", 10), ("Circuits pts", "factors.circuits", 10),
@@ -325,7 +325,7 @@ def write_structured_excel(results: list, out_path: str, global_mcap_start=None,
     for sheet in wb:
         if sheet.title == "_ChartData": continue
         if sheet.title == "Summary": 
-            sheet.column_dimensions['F'].width = 75
+            sheet.column_dimensions['G'].width = 75
         else:
             start = first_data_row.get(sheet.title, 1)
             for col in sheet.iter_cols(min_row=start):

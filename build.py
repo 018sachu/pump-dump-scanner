@@ -22,6 +22,7 @@ from datetime import timedelta
 
 import pandas as pd
 
+from scanner import bse
 from scanner import fundamentals as fx
 from scanner import nse
 from scanner.analysis import FACTOR_LABELS, FACTORS, LEVELS, analyze_all, load_fundamentals, load_fundamentals_table
@@ -33,7 +34,7 @@ FUNDAMENTALS = ROOT / "inputs" / "fundamentals.csv"
 SCORES = ROOT / "store" / "scores"
 KEEP_SCORE_FILES = 60
 LEVEL_RANK = {lv: i for i, lv in enumerate(reversed(LEVELS))}  # LOW 0 .. CRITICAL 3
-MODEL_VERSION = 3  # bump when the scoring logic changes, so "what changed" compares like with like
+MODEL_VERSION = 4  # bump when the scoring logic changes, so "what changed" compares like with like
 
 
 def model_id(cfg: dict) -> str:
@@ -93,6 +94,8 @@ def table_row(r: dict) -> dict:
     chart = r.get("chart", {})
     row = {
         "symbol": r["symbol"], "file": file_key(r["symbol"]), "name": r.get("company", ""), "series": r.get("series"),
+        "isin": r.get("isin"), "former_symbols": r.get("former_symbols") or [],
+        "exchange": "BSE" if r["symbol"].startswith("BSE:") else "NSE",
         "rank": r["rank"], "score": r["risk_score"], "level": r["risk_label"], "factors": r["factors"],
         "reasons": [x["text"] for x in r["reasons"][:3]], "reason_factors": [x["factor"] for x in r["reasons"][:3]],
         "mcap_cr": r.get("current_mcap_cr"), "close": r.get("last_close"),
@@ -136,7 +139,32 @@ def main() -> int:
     end = days[-1]
     start = end - timedelta(days=int(cfg["lookback_years"] * 365.25))
     panel = nse.load_days(start, end)
+    # companies that changed their NSE symbol: put the old symbol's history under the current one
+    isin_map = nse.load_isin_map()
+    aliases, former = nse.symbol_aliases(isin_map)
+    if aliases:
+        panel["symbol"] = panel["symbol"].replace(aliases)
+        print(f"symbol changes linked by ISIN: {len(aliases)} old symbol(s) -> current symbols")
+    isins = nse.current_isin(isin_map)
     print(f"loaded {panel['date'].nunique()} trading days ({start} .. {end}), {len(panel):,} rows")
+
+    # BSE-only stocks: drop any whose ISIN trades on NSE (dual-listed), label them BSE:<ticker>
+    scrips = bse.load_scrips()
+    bse_names, bse_tickers, bse_isins, bse_codes = {}, {}, {}, {}
+    if bse.stored_days() and not scrips.empty:
+        bpanel = nse.load_days(start, end, bse.BSE_DAILY)
+        names_by_code, tickers, isin_by_code = bse.display_names(scrips)
+        on_nse = bse.nse_isins()
+        keep = {k for k, i in isin_by_code.items() if i not in on_nse}
+        bpanel = bpanel[bpanel["symbol"].isin(keep)]
+        label = {k: "BSE:" + tickers[k] if k in tickers else k for k in keep}
+        bpanel["symbol"] = bpanel["symbol"].map(label)
+        for k in keep:
+            bse_names[label[k]] = names_by_code.get(k, "")
+            bse_isins[label[k]] = isin_by_code.get(k)
+            bse_codes[label[k]] = k.split(":", 1)[1]
+        panel = pd.concat([panel, bpanel], ignore_index=True)
+        print(f"BSE-only: {bpanel['symbol'].nunique()} stocks, {len(bpanel):,} rows over {bpanel['date'].nunique()} days")
 
     fundamentals, fund_table = {}, {}
     if FUNDAMENTALS.exists():
@@ -146,7 +174,7 @@ def main() -> int:
     names = nse.load_names()
     eq = fx.load_equity_list()
     full_names = dict(zip(eq["symbol"], eq["name"])) if not eq.empty else {}
-    display_names = {**names, **full_names}             # NSE's full company names where known
+    display_names = {**names, **full_names, **bse_names}  # NSE's full company names where known
     shareholding, sh_stats = fx.load_shareholding({**names, **full_names})
     if sh_stats.get("files"):
         print(f"shareholding: {sh_stats}")
@@ -157,9 +185,13 @@ def main() -> int:
     print(f"surveillance flags for {len(surveillance)} symbols ({surv_date})")
 
     corp = nse.load_corp_actions()
+    if aliases and not corp.empty:
+        corp["symbol"] = corp["symbol"].replace(aliases)
     print(f"{len(corp)} split/bonus/consolidation records loaded")
+    eq_isins = dict(zip(eq["symbol"], eq["isin"])) if not eq.empty and "isin" in eq else {}
+    isins = {**eq_isins, **isins, **bse_isins}           # bhavcopy ISIN first, NSE company list as fallback
     extra = dict(corp_actions=corp, shareholding=shareholding, surveillance=surveillance, promoter_trades=trades,
-                 fundamentals_table=fund_table)
+                 fundamentals_table=fund_table, isins=isins, former_symbols=former, bse_codes=bse_codes)
     results, meta = analyze_all(panel, display_names, fundamentals, cfg, **extra)
     scored = sorted((r for r in results if "risk_score" in r), key=lambda r: r["rank"])
     skipped = [r for r in results if "risk_score" not in r]
@@ -185,7 +217,8 @@ def main() -> int:
     levels = {lv: sum(1 for r in rows if r["level"] == lv) for lv in LEVELS}
     changes = {k: sum(1 for r in rows if r["change"].get("status") == k) for k in ("newly_flagged", "escalated", "eased")}
     meta.update(stocks=len(rows), skipped=len(skipped), levels=levels, changes=changes, compared_with=prev_date,
-                fundamentals_loaded=len(fundamentals) + len(shareholding), fundamentals_table=len(fund_table),
+                fundamentals_loaded=len(fundamentals) + len(shareholding), fundamentals_table=sum(1 for k in fund_table if ":" not in k),
+                bse_only=sum(1 for r in results if r["symbol"].startswith("BSE:") and "risk_score" in r),
                 shareholding=sh_stats,
                 surveillance_date=surv_date, surveillance_flagged=len(surveillance),
                 promoter_trades={"transactions": int(len(trades_all)), "stocks": len(trades),
@@ -204,7 +237,7 @@ def main() -> int:
     flat = pd.DataFrame([{
         "rank": x["rank"], "symbol": x["symbol"], "name": x["name"], "series": x["series"], "score": x["score"],
         "level": x["level"], **{f"{FACTOR_LABELS[k]} pts": x["factors"][k] for k in FACTORS},
-        "why": " | ".join(x["reasons"]), "mcap_cr": x["mcap_cr"], "close": x["close"],
+        "isin": x["isin"], "why": " | ".join(x["reasons"]), "mcap_cr": x["mcap_cr"], "close": x["close"],
         "circuits_12m": x["circuits_12m"], "change": x["change"].get("status") or ""} for x in rows])
     flat.to_csv(exports / "scores.csv", index=False)
     write_structured_excel(scored + skipped, str(exports / "pump_dump_report.xlsx"),

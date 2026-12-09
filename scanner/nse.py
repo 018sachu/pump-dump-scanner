@@ -321,3 +321,100 @@ def load_names(path: Path = NAMES) -> dict:
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return {}
+
+
+# ── ISIN (from the bhavcopy) ─────────────────────────────────────────────
+# sec_bhavdata_full has no ISIN, so it comes from the regular bhavcopy: the UDiFF format from 8 Jul 2024,
+# the old cmDDMONYYYYbhav format before that. store/isin_map.csv keeps, for every (symbol, ISIN) pair,
+# the first and last day it was seen - enough to follow a company through a change of NSE symbol.
+ISIN_MAP = STORE / "isin_map.csv"
+ISIN_SCANNED = STORE / "isin_scanned.json"
+UDIFF_FROM = date(2024, 7, 8)
+
+
+def isin_bhavcopy_path(d: date) -> str:
+    if d >= UDIFF_FROM:
+        return f"/content/cm/BhavCopy_NSE_CM_0_0_0_{d.strftime('%Y%m%d')}_F_0000.csv.zip"
+    return f"/content/historical/EQUITIES/{d.year}/{d.strftime('%b').upper()}/cm{d.strftime('%d%b%Y').upper()}bhav.csv.zip"
+
+
+def parse_isin_bhavcopy(data: bytes) -> pd.DataFrame:
+    """Bhavcopy zip (UDiFF or old format) -> symbol, series, isin for equity series."""
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        name = next(n for n in z.namelist() if n.lower().endswith(".csv"))
+        df = _clean(pd.read_csv(io.BytesIO(z.read(name)), dtype=str, encoding=CSV_ENCODING, on_bad_lines="skip"))
+    out = pd.DataFrame({"symbol": df[_col(df, "TckrSymb", "SYMBOL")].str.upper(),
+                        "series": df[_col(df, "SctySrs", "SERIES")].str.upper(),
+                        "isin": df[_col(df, "ISIN")].str.upper()})
+    out = out[out["series"].isin(EQUITY_SERIES) & out["isin"].str.match(r"^IN[A-Z0-9]{10}$", na=False)]
+    return out.drop_duplicates(["symbol", "isin"]).reset_index(drop=True)
+
+
+def load_isin_map(path: Path = None) -> pd.DataFrame:
+    path = path or ISIN_MAP
+    if not path.exists():
+        return pd.DataFrame(columns=["symbol", "isin", "first_date", "last_date"])
+    return pd.read_csv(path, dtype=str)
+
+
+def update_isin_map(d: date, df: pd.DataFrame, path: Path = None) -> int:
+    """Record that each (symbol, ISIN) pair in `df` traded on day d. Returns how many pairs were new."""
+    path = path or ISIN_MAP
+    old = load_isin_map(path)
+    new = df[["symbol", "isin"]].drop_duplicates().assign(first_date=d.isoformat(), last_date=d.isoformat())
+    both = pd.concat([old, new], ignore_index=True)
+    agg = both.groupby(["symbol", "isin"], as_index=False).agg(first_date=("first_date", "min"), last_date=("last_date", "max"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    agg.sort_values(["symbol", "isin"]).to_csv(path, index=False, lineterminator="\n")
+    return len(agg) - len(old)
+
+
+def symbol_aliases(isin_map: pd.DataFrame, max_overlap_days: int = 10) -> tuple[dict, dict]:
+    """Old symbol -> current symbol, for companies that changed their NSE symbol.
+
+    Symbols are linked when they share an ISIN (a rename keeps the ISIN; a split keeps the symbol but may
+    change the ISIN, which links through the symbol). The current symbol is the one seen most recently.
+    Groups whose symbols traded at the same time for more than a few days are left alone (not a rename).
+    Returns (aliases, former) where former = {current symbol: [old symbols]}."""
+    if isin_map.empty:
+        return {}, {}
+    parent: dict = {}
+
+    def find(x):
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for s, i in zip(isin_map["symbol"], isin_map["isin"]):
+        a, b = find("S:" + s), find("I:" + i)
+        if a != b:
+            parent[a] = b
+    span = isin_map.groupby("symbol").agg(first=("first_date", "min"), last=("last_date", "max"))
+    groups: dict = {}
+    for s in span.index:
+        groups.setdefault(find("S:" + s), []).append(s)
+    aliases, former = {}, {}
+    for syms in groups.values():
+        if len(syms) < 2:
+            continue
+        rng = span.loc[syms].sort_values("last")
+        firsts, lasts = pd.to_datetime(rng["first"]), pd.to_datetime(rng["last"])
+        overlap = any((min(lasts.iloc[a], lasts.iloc[b]) - max(firsts.iloc[a], firsts.iloc[b])).days > max_overlap_days
+                      for a in range(len(rng)) for b in range(a + 1, len(rng)))
+        if overlap:
+            continue
+        current = rng.index[-1]
+        olds = [s for s in rng.index[:-1]]
+        for s in olds:
+            aliases[s] = current
+        former[current] = olds
+    return aliases, former
+
+
+def current_isin(isin_map: pd.DataFrame) -> dict:
+    """{symbol: the ISIN it traded under most recently}."""
+    if isin_map.empty:
+        return {}
+    m = isin_map.sort_values("last_date")
+    return dict(zip(m["symbol"], m["isin"]))

@@ -325,6 +325,107 @@ def test_price_vs_fundamentals(tmp_path):
     assert load_fundamentals(p) == {"HYPE": 72.0, "SOLID": 50.0}
 
 
+def _zip(name, text):
+    import io, zipfile
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        z.writestr(name, text)
+    return b.getvalue()
+
+
+def test_isin_from_both_bhavcopy_formats():
+    udiff = _zip("BhavCopy.csv", "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,ClsPric\n"
+                                 "2026-12-01,2026-12-01,CM,NSE,STK,1,INE144J01027,20MICRONS,EQ,180\n"
+                                 "2026-12-01,2026-12-01,CM,NSE,STK,2,IN0020200104,SGBJUN28,GB,12500\n")
+    old = _zip("cm04JAN2021bhav.csv", "SYMBOL,SERIES,OPEN,CLOSE,TIMESTAMP,TOTALTRADES,ISIN,\n"
+                                      "20MICRONS,EQ,40.55,39.8,04-JAN-2021,1314,INE144J01027,\n")
+    assert nse.parse_isin_bhavcopy(udiff).values.tolist() == [["20MICRONS", "EQ", "INE144J01027"]]
+    assert nse.parse_isin_bhavcopy(old).values.tolist() == [["20MICRONS", "EQ", "INE144J01027"]]
+    assert nse.isin_bhavcopy_path(date(2024, 7, 8)).endswith("BhavCopy_NSE_CM_0_0_0_20240708_F_0000.csv.zip")
+    assert nse.isin_bhavcopy_path(date(2021, 1, 4)) == "/content/historical/EQUITIES/2021/JAN/cm04JAN2021bhav.csv.zip"
+
+
+def test_symbol_changes_linked_by_isin(tmp_path):
+    path = tmp_path / "isin.csv"
+    pairs = lambda rows: pd.DataFrame(rows, columns=["symbol", "isin"])
+    # OLDNAME renamed to NEWNAME (same ISIN); SPLITCO changed ISIN after a split (same symbol);
+    # TWIN1/TWIN2 share an ISIN but traded side by side (not a rename).
+    for d in _calendar(40, date(2025, 1, 1))[:20]:
+        nse.update_isin_map(d.date(), pairs([("OLDNAME", "INE000A01011"), ("SPLITCO", "INE000B01011"),
+                                             ("TWIN1", "INE000C01011"), ("TWIN2", "INE000C01011")]), path)
+    for d in _calendar(40, date(2025, 1, 1))[20:]:
+        nse.update_isin_map(d.date(), pairs([("NEWNAME", "INE000A01011"), ("SPLITCO", "INE000B01029"),
+                                             ("TWIN1", "INE000C01011"), ("TWIN2", "INE000C01011")]), path)
+    m = nse.load_isin_map(path)
+    aliases, former = nse.symbol_aliases(m)
+    assert aliases == {"OLDNAME": "NEWNAME"} and former == {"NEWNAME": ["OLDNAME"]}
+    assert nse.current_isin(m)["SPLITCO"] == "INE000B01029"
+
+
+def test_fundamentals_found_by_isin_after_symbol_change(tmp_path):
+    p = tmp_path / "f.csv"
+    p.write_text("Name,NSE Code,ISIN Code,Sales,Market Capitalization\nRenamed Ltd,OLDNAME,INE000A01011,0.2,500\n")
+    days = _calendar(80)
+    panel = _panel(days, symbol="NEWNAME")
+    results, _ = analyze_all(panel, {}, {}, CFG, fundamentals_table=load_fundamentals_table(p),
+                             isins={"NEWNAME": "INE000A01011"}, former_symbols={"NEWNAME": ["OLDNAME"]})
+    r = results[0]
+    assert r["isin"] == "INE000A01011" and r["former_symbols"] == ["OLDNAME"]
+    assert r["fundamentals"]["sales"] == 0.2 and r["factors"]["fundamentals"] > 0
+
+
+def test_bse_bhavcopy_both_formats_and_delivery():
+    from scanner import bse
+    udiff = ("TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,XpryDt,FininstrmActlXpryDt,StrkPric,OptnTp,"
+             "FinInstrmNm,OpnPric,HghPric,LwPric,ClsPric,LastPric,PrvsClsgPric,UndrlygPric,SttlmPric,OpnIntrst,ChngInOpnIntrst,"
+             "TtlTradgVol,TtlTrfVal,TtlNbOfTxsExctd\n"
+             "2026-12-01,2026-12-01,CM,BSE,STK,500002,INE117A01022,ABB,A,,,,,ABB INDIA LIMITED,7255,7390,7250,7315,7315,7255,,7339,,,11540,84613561,1410\n"
+             "2026-12-01,2026-12-01,CM,BSE,STK,543210,INE999Z01011,TINYCO,XT,,,,,TINY CO LTD,10,10.5,10,10.5,10.5,10,,10.5,,,500,5250,7\n"
+             "2026-12-01,2026-12-01,CM,BSE,STK,975000,INE111A07011,SOMEBOND,F,,,,,SOME NCD,100,100,100,100,100,100,,100,,,1,100,1\n").encode()
+    b, d = bse.parse_bhav(udiff)
+    assert d == date(2026, 12, 1) and list(b["code"]) == ["500002", "543210"]        # NCD (ISIN type 07) dropped
+    old = _zip("EQ_ISINCODE_040122.CSV", "SC_CODE,SC_NAME,SC_GROUP,SC_TYPE,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,NO_TRADES,"
+               "NO_OF_SHRS,NET_TURNOV,TDCLOINDI,ISIN_CODE,TRADING_DATE,FILLER2,FILLER3\n"
+               "500002,ABB LTD.    ,A ,Q,2220.10,2236.75,2190.00,2219.70,2213.50,2202.70,2111,12662,28037583.00,,INE117A01022,04-Jan-22,,\n")
+    b2, d2 = bse.parse_bhav(old)
+    assert d2 == date(2022, 1, 4) and b2.loc[0, "name"] == "ABB LTD." and b2.loc[0, "volume"] == 12662
+    deliv = _zip("SCBSEALL0112.TXT", "DATE|SCRIP CODE|DELIVERY QTY|DELIVERY VAL|DAY'S VOLUME|DAY'S TURNOVER|DELV. PER.\n"
+                 "01122026|543210|0000000000000400|0|0000000000000500|0|080.00\n")
+    dv = bse.parse_delivery(deliv)
+    day = bse.combine_day(b, dv, nse_isins={"INE117A01022"})                       # ABB also trades on NSE
+    assert list(day["symbol"]) == ["BSE:543210"]
+    row = day.iloc[0]
+    assert row["deliv_pct"] == 80.0 and row["band"] == "H" and row["series"] == "XT"     # +5% close at high
+
+
+def test_bse_circuit_detection():
+    from scanner import bse
+    day = pd.DataFrame({"prev_close": [100, 100, 100, 100, 2.0], "close": [120, 80, 104, 110, 2.10],
+                        "high": [120, 101, 106, 110, 2.10], "low": [99, 80, 99, 100, 2.0]})
+    assert list(bse.detect_circuits(day)) == ["H", "L", "", "H", "H"]   # 20% up, 20% down, normal, 10% up, 5% up
+
+
+def test_bse_only_split_detected_from_price_band():
+    days = _calendar(60)
+    g = _panel(days, closes=[100.0] * 30 + [10.0] * 30, symbol="BSE:TINYCO", mcap=False)   # 1:10 split
+    a = adjust_prices(g)
+    assert a.attrs["corporate_actions"][0]["factor"] == pytest.approx(0.1)
+    assert a["adj_close"].iloc[0] == pytest.approx(10)
+    nse_stock = adjust_prices(_panel(days, closes=[100.0] * 30 + [10.0] * 30, mcap=False))
+    assert nse_stock.attrs["corporate_actions"] == []                     # NSE rule unchanged
+
+
+def test_fundamentals_by_bse_code(tmp_path):
+    p = tmp_path / "f.csv"
+    p.write_text("Name,BSE Code,NSE Code,ISIN Code,Sales,Market Capitalization\nTiny Co,543210,,,0.3,60\n")
+    days = _calendar(80)
+    results, _ = analyze_all(_panel(days, symbol="BSE:TINYCO", mcap=False), {}, {}, CFG,
+                             fundamentals_table=load_fundamentals_table(p), bse_codes={"BSE:TINYCO": "543210"})
+    r = results[0]
+    assert r["fundamentals"]["sales"] == 0.3 and r["current_mcap_cr"] == 60.0       # market cap from the file
+    assert any("Micro-cap" in x["text"] for x in r["reasons"])
+
+
 def test_fundamentals_symbol_normalisation(tmp_path):
     p = tmp_path / "fund.csv"
     p.write_text("NSE Code,Promoter holding\nabc-EQ,74.5\nXYZ,\n")
@@ -364,6 +465,10 @@ def test_build_writes_site_data_changes_and_excel(tmp_path, monkeypatch):
         monkeypatch.setattr(fx, name, tmp_path / name.lower())
     monkeypatch.setattr(fx, "EQUITY_LIST", tmp_path / "equity_list.csv")
     monkeypatch.setattr(nse, "CORP_ACTIONS", tmp_path / "ca.csv")
+    monkeypatch.setattr(nse, "ISIN_MAP", tmp_path / "isin_map.csv")
+    from scanner import bse
+    monkeypatch.setattr(bse, "BSE_DAILY", tmp_path / "bse_daily")
+    monkeypatch.setattr(bse, "BSE_SCRIPS", tmp_path / "bse_scrips.csv")
     assert build.main() == 0
     api = tmp_path / "api"
     scores = json.loads((api / "scores.json").read_text())

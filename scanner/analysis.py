@@ -27,6 +27,8 @@ import numpy as np
 import pandas as pd
 
 SERIES_PRIORITY = {"EQ": 0, "BE": 1, "BZ": 2, "SM": 3, "ST": 4}
+BSE_SURVEILLANCE_GROUPS = {"T", "XT", "TS", "Z", "ZP", "ZY", "MT"}   # BSE groups (BSE-only stocks)
+BSE_SME_GROUPS = {"M", "MT", "MS"}
 FACTORS = ["pump_dump", "circuits", "volume", "mcap", "size", "promoter", "surveillance", "fundamentals"]
 FACTOR_LABELS = {"pump_dump": "Pump & dump shape", "circuits": "Circuits", "volume": "Volume & delivery",
                  "mcap": "Market-cap swing", "size": "Size", "promoter": "Promoter selling & holding",
@@ -105,6 +107,20 @@ def adjust_prices(g: pd.DataFrame, actions: list | None = None) -> pd.DataFrame:
             used.add(k)
             applied.append({"date": _d(dates[k]), "factor": round(float(r[i]), 4),
                             "purpose": "Detected (price gap with unchanged market cap)"})
+    if str(g["symbol"].iloc[0]).startswith("BSE:") and n > 1:
+        # BSE-only stocks have no market-cap series, but they trade within price bands (max 20%), so an
+        # overnight move beyond -25% / +45% within a week is a split/bonus/consolidation, not trading.
+        with np.errstate(divide="ignore", invalid="ignore"):
+            r = close[1:] / close[:-1]
+        gap = (pd.to_datetime(dates[1:]) - pd.to_datetime(dates[:-1])).days
+        for i in np.where(((r < 0.75) | (r > 1.45)) & (np.asarray(gap) <= 7))[0]:
+            k = int(i) + 1
+            if k in used:
+                continue
+            factor[:k] *= r[i]
+            used.add(k)
+            applied.append({"date": _d(dates[k]), "factor": round(float(r[i]), 4),
+                            "purpose": "Detected (move beyond the price band)"})
     for c in ("close", "high", "low"):
         g[f"adj_{c}"] = g[c] * factor
     g["adj_volume"] = g["volume"] / factor if "volume" in g else np.nan
@@ -251,7 +267,7 @@ def factor_size(series: str, mcap: float | None, price: float, w: float) -> tupl
     if p:
         pts += p
         reasons.append((p, f"Penny-priced: ₹{price:,.2f}"))
-    if series in ("SM", "ST"):
+    if series in ("SM", "ST") or series in BSE_SME_GROUPS:
         pts += 2
         reasons.append((2, f"Listed on the SME platform ({series})"))
     scale = w / 10
@@ -330,6 +346,8 @@ def factor_surveillance(flags: dict | None, series: str, w: float) -> tuple[floa
             reasons.append((p + extra, text.format(stage=f", stage {stage}" if 0 < stage < 50 else "")))
     if series in ("BE", "BZ") and "bz_series" not in flags:
         reasons.append((3, f"In the trade-for-trade segment ({series})"))
+    elif series in BSE_SURVEILLANCE_GROUPS:
+        reasons.append((4, f"In BSE's {series} group (trade-for-trade / surveillance)"))
     raw = sum(p for p, _ in reasons)
     scale = w / 15
     return min(w, raw * scale), {"flags": flags}, [(p * scale, t) for p, t in sorted(reasons, key=lambda x: -x[0])]
@@ -413,23 +431,27 @@ def load_fundamentals_table(path: Path) -> dict:
     df.columns = [c.strip() for c in df.columns]
     cols = {c.lower(): c for c in df.columns}
     sym = next((cols[c] for c in ("nse code", "nse symbol", "symbol") if c in cols), None)
-    if not sym:
-        return {}
+    isin_col = next((cols[c] for c in ("isin code", "isin") if c in cols), None)
+    bse_col = cols.get("bse code")
     want = {"sales": "sales", "pe": "price to earning", "industry_pe": "industry pe", "eps": "eps",
             "pb": "price to book value", "profit_growth_3y": "profit growth 3years",
             "qtr_profit_growth": "yoy quarterly profit growth", "cfo_to_profit": "cash from operations to net profit",
             "mcap": "market capitalization", "industry": "industry"}
     out = {}
     for _, r in df.iterrows():
-        s = normalize_symbol(r[sym]) if isinstance(r[sym], str) else None
-        if not s:
-            continue
+        s = normalize_symbol(r[sym]) if sym and isinstance(r[sym], str) and r[sym].strip() else None
         rec = {}
         for k, c in want.items():
             if c in cols:
                 v = r[cols[c]]
                 rec[k] = v.strip() if k == "industry" and isinstance(v, str) else pd.to_numeric(v, errors="coerce")
-        out[s] = {k: (None if isinstance(v, float) and v != v else v) for k, v in rec.items()}
+        rec = {k: (None if isinstance(v, float) and v != v else v) for k, v in rec.items()}
+        if s:
+            out[s] = rec
+        if bse_col and isinstance(r[bse_col], str) and r[bse_col].strip():
+            out["BSECODE:" + r[bse_col].strip().split(".")[0].lstrip("0")] = rec
+        if isin_col and isinstance(r[isin_col], str) and r[isin_col].strip():
+            out["ISIN:" + r[isin_col].strip().upper()] = rec   # also findable by ISIN
     return out
 
 
@@ -492,6 +514,8 @@ def score_stock(g: pd.DataFrame, asof: pd.Timestamp, day_index: dict, promoter: 
     series = g["series"].iloc[-1]
     m_rows = g.dropna(subset=["mcap_cr"])
     cur_mcap = float(m_rows["mcap_cr"].iloc[-1]) if len(m_rows) and (asof - m_rows["date"].iloc[-1]).days <= 30 else None
+    if cur_mcap is None and fund and fund.get("mcap"):
+        cur_mcap = float(fund["mcap"])                  # e.g. BSE-only stocks: from the fundamentals file
     price = float(g["close"].iloc[-1])
 
     out = {}
@@ -546,7 +570,8 @@ def analyze_all(panel: pd.DataFrame, names: dict, fundamentals: dict, cfg: dict,
                 recent_days: int = 5, detail: bool = True,
                 corp_actions: pd.DataFrame | None = None, shareholding: dict | None = None,
                 surveillance: dict | None = None, promoter_trades: dict | None = None,
-                fundamentals_table: dict | None = None) -> tuple[list[dict], dict]:
+                fundamentals_table: dict | None = None, isins: dict | None = None,
+                former_symbols: dict | None = None, bse_codes: dict | None = None) -> tuple[list[dict], dict]:
     """Score every stock that traded in the last `recent_days` market days.
 
     detail=False skips the descriptive extras (used to compute the previous day's ranking quickly)."""
@@ -555,6 +580,7 @@ def analyze_all(panel: pd.DataFrame, names: dict, fundamentals: dict, cfg: dict,
     asof = pd.Timestamp(calendar[-1])
     day_index = {pd.Timestamp(t): i for i, t in enumerate(calendar)}
     recent = set(pd.Timestamp(t) for t in calendar[-recent_days:])
+    bse_codes = bse_codes or {}
     by_sym: dict = {}
     if corp_actions is not None and not corp_actions.empty:
         for sym, ex, f, purpose in zip(corp_actions["symbol"], corp_actions["ex_date"], corp_actions["factor"], corp_actions["purpose"]):
@@ -564,7 +590,9 @@ def analyze_all(panel: pd.DataFrame, names: dict, fundamentals: dict, cfg: dict,
         g = g.sort_values("date").reset_index(drop=True)
         if pd.Timestamp(g["date"].iloc[-1]) not in recent:
             continue  # delisted / suspended / not trading any more
-        base = {"symbol": sym, "company": names.get(sym, ""), "series": g["series"].iloc[-1]}
+        isin = (isins or {}).get(sym)
+        base = {"symbol": sym, "company": names.get(sym, ""), "series": g["series"].iloc[-1], "isin": isin,
+                "former_symbols": (former_symbols or {}).get(sym, [])}
         if len(g) < cfg["min_trading_days"]:
             results.append({**base, "error": f"Only {len(g)} trading days (needs {cfg['min_trading_days']})"})
             continue
@@ -572,7 +600,10 @@ def analyze_all(panel: pd.DataFrame, names: dict, fundamentals: dict, cfg: dict,
         promoter = holding["latest_pct"] if holding else fundamentals.get(normalize_symbol(sym))
         flags = (surveillance or {}).get(sym)
         trades = (promoter_trades or {}).get(sym)
-        fund = (fundamentals_table or {}).get(normalize_symbol(sym))
+        ft = fundamentals_table or {}
+        fund = (ft.get("ISIN:" + isin) if isin else None) \
+            or (ft.get("BSECODE:" + bse_codes.get(sym, "")) if sym.startswith("BSE:") else ft.get(normalize_symbol(sym))) \
+            or next((ft[o] for o in (former_symbols or {}).get(sym, []) if o in ft), None)
         s = score_stock(g, asof, day_index, promoter, cfg, by_sym.get(sym), holding, flags, trades, fund)
         gg = s.pop("g")
         res = {**base, **s, "promoter_holding": promoter, "shareholding": holding, "surveillance": flags or {},
