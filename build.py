@@ -34,7 +34,7 @@ FUNDAMENTALS = ROOT / "inputs" / "fundamentals.csv"
 SCORES = ROOT / "store" / "scores"
 KEEP_SCORE_FILES = 60
 LEVEL_RANK = {lv: i for i, lv in enumerate(reversed(LEVELS))}  # LOW 0 .. CRITICAL 3
-MODEL_VERSION = 3  # bump when the scoring logic changes, so "what changed" compares like with like
+MODEL_VERSION = 4  # bump when the scoring logic changes, so "what changed" compares like with like
 
 
 def model_id(cfg: dict) -> str:
