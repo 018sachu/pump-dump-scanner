@@ -1,0 +1,22 @@
+# Temporary: checks whether BSE's public files are reachable from GitHub. Removed before merge.
+name: probe
+on:
+  push:
+    branches: [bse-probe]
+    paths: [".github/workflows/probe.yml"]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
+          try() { code=$(curl -s -m 40 -A "$UA" -e https://www.bseindia.com/ -o f -w '%{http_code}' "$1" || true); echo "== $code $(stat -c%s f 2>/dev/null) $1"; if [ "$code" = 200 ]; then (unzip -p f 2>/dev/null || cat f) | head -3 | cut -c1-400; echo; fi; }
+          try "https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_20261201_F_0000.CSV"
+          try "https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_20240708_F_0000.CSV"
+          try "https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_20220104_F_0000.CSV"
+          try "https://www.bseindia.com/download/BhavCopy/Equity/EQ_ISINCODE_040122.zip"
+          try "https://www.bseindia.com/download/BhavCopy/Equity/EQ040122_CSV.ZIP"
+          try "https://www.bseindia.com/BSEDATA/gross/2026/SCBSEALL0112.zip"
+          try "https://www.bseindia.com/BSEDATA/gross/2022/SCBSEALL0401.zip"
+          try "https://api.bseindia.com/BseIndiaAPI/api/ListofScripData/w?Group=&Scripcode=&industry=&segment=Equity&status=Active"
