@@ -14,7 +14,8 @@ const FLAGS = {
   promoter: ["Promoter selling", (r) => r.promoter_change !== null && r.promoter_change !== undefined && r.promoter_change <= -1],
   surv: ["Exchange surveillance", (r) => r.factors.surveillance > 0],
   fund: ["Price vs fundamentals", (r) => (r.factors.fundamentals || 0) >= 5],
-  sme: ["SME platform", (r) => r.series === "SM" || r.series === "ST"],
+  sme: ["SME platform", (r) => ["SM", "ST", "M", "MT", "MS"].includes(r.series)],
+  bse: ["BSE-only stocks", (r) => r.exchange === "BSE"],
   changed: ["Changed since last update", (r) => !!(r.change && (r.change.status === "newly_flagged" || r.change.status === "escalated"))],
 };
 const SURV_NAMES = { gsm: "GSM", esm: "ESM", asm_long: "Long-term ASM", asm_short: "Short-term ASM", sms: "Unsolicited SMS tips",
@@ -387,7 +388,9 @@ function methodView() {
     <div class="card"><h2 style="margin-bottom:10px">Data and limits</h2><ul>
       <li>From NSE's daily bhavcopy (prices, volume, delivery), the band-hit file (circuits) and the market-cap file.</li>
       <li>Market cap is available from ${fdate(META.mcap_data_from)}. ${META.volume_data_from ? `Volume from ${fdate(META.volume_data_from)}.` : "Volume is still being added to the history."}</li>
-      <li>NSE only. A high score is not evidence of manipulation.</li></ul></div></div>`;
+      <li>BSE-only stocks (${num(META.bse_only || 0)}) come from BSE's free bhavcopy and delivery files. BSE doesn't publish circuit hits, so they're detected
+        (a close at the day's high/low exactly one price band from the previous close); their market cap comes from the fundamentals file, and NSE's surveillance list doesn't cover them.</li>
+      <li>A high score is not evidence of manipulation.</li></ul></div></div>`;
 }
 
 function dataView() {

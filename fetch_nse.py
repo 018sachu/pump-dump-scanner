@@ -8,6 +8,8 @@ Download NSE's daily files and save each trading day to store/daily/.
     python fetch_nse.py --from 2026-11-01 --to 2026-11-27
     python fetch_nse.py --corp-actions 400    # read splits/bonuses (PR zip bc file) for up to 400 stored days
                                               # not scanned yet - a one-time sweep of the history
+    python fetch_nse.py --bse 1300            # BSE-only stocks (BSE's free bhavcopy + delivery files) for up to
+                                              # 1300 trading days not fetched yet - the first run backfills 5 years
     python fetch_nse.py --isin 400            # read symbol/ISIN pairs from the bhavcopy for ~weekly samples
                                               # of the stored history (one-time sweep)
     python fetch_nse.py --upgrade 400         # add volume / prev close / trades to up to 400 days saved
@@ -31,6 +33,7 @@ import urllib.request
 import pandas as pd
 from datetime import date, datetime, timedelta, timezone
 
+from scanner import bse
 from scanner import fundamentals as fx
 from scanner import nse
 from scanner.config import load_config
@@ -172,6 +175,57 @@ def fetch_surveillance(today: date) -> None:
     print("surveillance: no file in the last few days")
 
 
+BSE_HEADERS = {**HEADERS, "Referer": "https://www.bseindia.com/"}
+
+
+def get_bse(path: str) -> tuple[bytes | None, str]:
+    req = urllib.request.Request(bse.HOST + path, headers=BSE_HEADERS)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data = r.read()
+    except urllib.error.HTTPError as e:
+        return None, f"HTTP {e.code}"
+    except Exception as e:
+        return None, f"error: {e}"
+    finally:
+        time.sleep(PAUSE)
+    if len(data) < 500 or data.lstrip()[:1] == b"<":
+        return None, "not available (HTML page)"
+    return data, "ok"
+
+
+def fetch_bse_day(d: date, nse_isins: set, today: date) -> str:
+    raw, st = get_bse(bse.bhav_path(d))
+    if raw is None:
+        return f"bhavcopy {st}"
+    bhav, real = bse.parse_bhav(raw)
+    if real != d:
+        return f"file is for {real}, skipped"
+    deliv_raw, dst = get_bse(bse.delivery_path(d))
+    if deliv_raw is None and (today - d).days <= 3:
+        return f"delivery file not out yet ({dst}); will retry"
+    deliv = bse.parse_delivery(deliv_raw) if deliv_raw is not None else None
+    day = bse.combine_day(bhav, deliv, nse_isins)
+    nse.write_day(d, day, bse.BSE_DAILY)
+    bse.update_scrips(bhav[~bhav["isin"].isin(nse_isins)])
+    return f"ok: {len(day)} BSE-only stocks, {int((day['band'] != '').sum())} circuits detected"
+
+
+def bse_days(limit: int, today: date) -> None:
+    """BSE-only stocks for every NSE trading day (newest first) not stored yet, up to `limit` per run."""
+    have = set(bse.stored_days())
+    todo = [d for d in reversed(nse.stored_days()) if d not in have]
+    if not todo:
+        return
+    isins = bse.nse_isins()
+    print(f"BSE: {len(todo)} day(s) to fetch; doing {min(limit, len(todo))} now ({len(isins)} NSE ISINs excluded)")
+    for d in todo[:limit]:
+        try:
+            print(f"BSE {d}: {fetch_bse_day(d, isins, today)}", flush=True)
+        except Exception as e:
+            print(f"BSE {d}: FAILED {e}", flush=True)
+
+
 def fetch_isin_day(d: date) -> bool:
     """Record the day's symbol <-> ISIN pairs from the bhavcopy."""
     raw, st = get(nse.isin_bhavcopy_path(d), "zip")
@@ -277,6 +331,8 @@ def main() -> None:
     ap.add_argument("--to", dest="end", type=date.fromisoformat)
     ap.add_argument("--backfill", action="store_true", help="also fill the whole lookback window")
     ap.add_argument("--max-days", type=int, default=400, help="most days to download in one run (default 400)")
+    ap.add_argument("--bse", type=int, default=0, metavar="N",
+                    help="also fetch BSE-only stocks for up to N NSE trading days not done yet (newest first)")
     ap.add_argument("--isin", type=int, default=0, metavar="N",
                     help="also read symbol/ISIN pairs for up to N sampled (weekly) stored days not done yet")
     ap.add_argument("--corp-actions", type=int, default=0, metavar="N",
@@ -314,6 +370,8 @@ def main() -> None:
         corp_action_days(args.corp_actions)
     if args.isin:
         isin_days(args.isin)
+    if args.bse:
+        bse_days(args.bse, today)
     print(f"store now has {len(nse.stored_days())} trading days")
 
 

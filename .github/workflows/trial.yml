@@ -1,0 +1,39 @@
+# Temporary: checks BSE-only stocks on real BSE files. Removed before merge.
+name: trial
+on:
+  push:
+    branches: [bse]
+    paths: [".github/workflows/trial.yml"]
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+      - run: python fetch_nse.py --from 2026-12-05 --to 2026-12-05 --isin 400 --bse 20 | grep -E "BSE|ISIN:" | tail -25
+      - name: One old-format day (2022)
+        run: |
+          python - <<'PY'
+          from datetime import date
+          import fetch_nse as f
+          from scanner import bse
+          raw, st = f.get_bse(bse.bhav_path(date(2022, 1, 4))); print("2022 bhav", st)
+          b, d = bse.parse_bhav(raw); print(d, len(b), "equities;", b.head(3).to_dict("records"))
+          raw, st = f.get_bse(bse.delivery_path(date(2022, 1, 4))); print("2022 delivery", st, len(bse.parse_delivery(raw)))
+          PY
+      - run: python build.py | grep -E "BSE|scored|as of"
+      - run: |
+          python - <<'PY'
+          import json
+          s = json.load(open("site/api/v1/scores.json")); m = json.load(open("site/api/v1/meta.json"))
+          b = [r for r in s if r["exchange"] == "BSE"]
+          print("BSE-only scored", len(b), "levels", {l: sum(1 for r in b if r["level"] == l) for l in ("CRITICAL","HIGH","MEDIUM","LOW")})
+          print("with fundamentals", sum(1 for r in b if r["factors"]["fundamentals"] > 0), "with mcap", sum(1 for r in b if r["mcap_cr"]))
+          for r in b[:8]:
+              print(f"#{r['rank']} {r['symbol']} {r['name']} {r['isin']} {r['series']} {r['score']} {r['level']} {r['factors']}")
+              for t in r["reasons"]: print("    -", t)
+          PY
