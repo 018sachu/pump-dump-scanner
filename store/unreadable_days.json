@@ -1,0 +1,8 @@
+{
+ "corp_actions": {
+  "2022-01-10": "No columns to parse from file"
+ },
+ "daily": {
+  "2022-08-08": "Error tokenizing data. C error: Expected 1 fields in line 5, saw 2\n"
+ }
+}
