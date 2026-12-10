@@ -52,6 +52,9 @@ HEADERS = {
     "Referer": "https://www.nseindia.com/all-reports",
 }
 NO_TRADING = nse.STORE / "no_trading_days.json"
+# Old days whose NSE files exist but can't be read (damaged/empty on NSE's side), so they aren't retried every run.
+UNREADABLE = nse.STORE / "unreadable_days.json"
+UNREADABLE_AFTER_DAYS = 30   # only give up on files at least this old; recent ones may just be late
 IST = timezone(timedelta(hours=5, minutes=30))
 PAUSE = 0.4  # seconds between requests, to be polite to NSE
 
@@ -90,6 +93,24 @@ def load_no_trading() -> set[str]:
         return set(json.loads(NO_TRADING.read_text()))
     except Exception:
         return set()
+
+
+def load_unreadable() -> dict:
+    try:
+        return json.loads(UNREADABLE.read_text())
+    except Exception:
+        return {}
+
+
+def mark_unreadable(kind: str, d: date, error: str, today: date) -> bool:
+    """Record an old day whose file NSE serves but can't be parsed. Returns True if recorded (won't retry)."""
+    if (today - d).days < UNREADABLE_AFTER_DAYS:
+        return False
+    data = load_unreadable()
+    data.setdefault(kind, {})[d.isoformat()] = str(error)[:200]
+    UNREADABLE.parent.mkdir(parents=True, exist_ok=True)
+    UNREADABLE.write_text(json.dumps({k: dict(sorted(v.items())) for k, v in sorted(data.items())}, indent=1))
+    return True
 
 
 def save_no_trading(days: set[str]) -> None:
@@ -289,7 +310,11 @@ def corp_action_days(limit: int) -> None:
             found += nse.save_corp_actions(nse.read_corp_actions_from_zip(raw))
             scanned.append(d)
         except Exception as e:
-            print(f"{d}: corporate actions FAILED {e}", flush=True)
+            if mark_unreadable("corp_actions", d, e, date.today()):
+                scanned.append(d)   # nothing readable in NSE's file for this day: don't retry
+                print(f"{d}: corporate actions unreadable ({e}); won't retry", flush=True)
+            else:
+                print(f"{d}: corporate actions FAILED {e}", flush=True)
         if len(scanned) % 50 == 0:
             mark_scanned(scanned)
     mark_scanned(scanned)
@@ -315,7 +340,7 @@ def upgrade_days(limit: int) -> None:
 
 
 def candidate_days(start: date, end: date, no_trading: set[str]) -> list[date]:
-    have = set(nse.stored_days())
+    have = set(nse.stored_days()) | {date.fromisoformat(x) for x in load_unreadable().get("daily", {})}
     out, d = [], end
     while d >= start:
         if d.weekday() < 5 and d not in have and d.isoformat() not in no_trading:
@@ -360,7 +385,8 @@ def main() -> None:
         try:
             print(f"{d}: {fetch_day(d, no_trading, today)}", flush=True)
         except Exception as e:  # one bad file shouldn't stop the rest
-            print(f"{d}: FAILED {e}", flush=True)
+            skip = mark_unreadable("daily", d, e, today)
+            print(f"{d}: FAILED {e}" + ("; NSE's file is unreadable, won't retry" if skip else ""), flush=True)
     save_no_trading(no_trading)
     fetch_equity_list()
     fetch_surveillance(today)
