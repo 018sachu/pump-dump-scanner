@@ -117,10 +117,10 @@ function todayView() {
   app.innerHTML = `
     <section class="hero">
       <div><h1>Today's pump &amp; dump <em>suspects.</em></h1>
-        <p class="lede">Every NSE stock, re-scored each weekday evening on six warning signs: sharp run-ups followed by crashes,
-          repeated circuits, abnormal volume, market-cap swings, tiny size and exchange surveillance. Click any stock to see why.</p></div>
+        <p class="lede">Every NSE stock and BSE-only stock, re-scored each weekday evening on eight warning signs: sharp run-ups followed by crashes,
+          repeated circuits, abnormal volume, market-cap swings, tiny size, promoter selling, price far ahead of fundamentals and exchange surveillance. Click any stock to see why.</p></div>
       <div class="card">
-        <div class="muted" style="font-size:13px">${num(total)} NSE stocks screened · data as of ${fdate(META.as_of)}</div>
+        <div class="muted" style="font-size:13px">${num(total)} NSE &amp; BSE stocks screened · data as of ${fdate(META.as_of)}</div>
         <div class="levelbar" role="img" aria-label="Share of stocks per risk level">${LEVELS.map((l) => `<span class="${l}" style="width:${L[l] / total * 100}%"></span>`).join("")}</div>
         <div class="levelkeys">${LEVELS.map((l) => `<a href="#/stocks?level=${l}">${lvl(l)} <b>${num(L[l])}</b></a>`).join("")}</div>
       </div>
@@ -185,7 +185,7 @@ function explorer(params) {
   const series = [...new Set(ROWS.map((r) => r.series))].sort();
   app.innerHTML = `
     <h1>All stocks</h1>
-    <p class="muted" style="margin:0 0 16px">${num(META.stocks)} NSE stocks ranked by risk score as of ${fdate(META.as_of)}. Combine filters to narrow the list, then download it.</p>
+    <p class="muted" style="margin:0 0 16px">${num(META.stocks)} NSE and BSE-only stocks ranked by risk score as of ${fdate(META.as_of)}. Combine filters to narrow the list, then download it.</p>
     <div class="card filters">
       <div class="frow"><span class="lbl">Risk</span>${LEVELS.map((l) => `<button class="pill ${ST.levels.has(l) ? "on" : ""}" data-level="${l}">${l[0] + l.slice(1).toLowerCase()}<span class="c">${num(META.levels[l])}</span></button>`).join("")}</div>
       <div class="frow"><span class="lbl">Signals</span>${Object.entries(FLAGS).map(([k, [label]]) => `<button class="pill ${ST.flags.has(k) ? "on" : ""}" data-flag="${k}">${esc(label)}</button>`).join("")}</div>
@@ -347,7 +347,7 @@ function methodView() {
     <h1>How it works</h1>
     <p>Every weekday evening, after NSE publishes its end-of-day files, a GitHub job downloads them, adds the day to a
       ${S.lookback_years}-year history and re-scores every NSE-listed stock. No broker login or paid data is involved.</p>
-    <div class="card"><h2 style="margin-bottom:10px">The six warning signs</h2>
+    <div class="card"><h2 style="margin-bottom:10px">The eight warning signs</h2>
       <table class="ftable"><thead><tr><th>Signal</th><th class="num">Points</th><th>What it looks for</th></tr></thead><tbody>
       <tr><td>Pump &amp; dump shape</td><td class="num">${W.pump_dump}</td><td>The price multiplied within about 6 months (full credit at ${S.pump_full_multiple}x) and then
         fell (full credit at −${S.dump_full_drop * 100}%). A run-up that hasn't crashed yet earns half.</td></tr>
