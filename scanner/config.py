@@ -22,6 +22,8 @@ DEFAULTS = {
     "mcap_swing_full_multiple": 6,
     "crash_full_drop": 0.5,
     "crash_full_streak_loss": 0.36,
+    "pump_now_full_rise": 1.0,
+    "pump_now_full_streak_gain": 0.44,
     "levels_per_exchange": True,
     "levels": {"critical_top_pct": 2, "high_next_pct": 8, "medium_next_pct": 20,
                "critical_min_score": 40, "high_min_score": 25, "medium_min_score": 12},

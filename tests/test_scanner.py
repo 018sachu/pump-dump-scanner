@@ -14,7 +14,7 @@ from openpyxl import load_workbook
 
 from scanner import nse
 from scanner import fundamentals as fx
-from scanner.analysis import (adjust_prices, analyze_all, factor_circuits, factor_crash_now, factor_mcap, factor_fundamentals, factor_promoter,
+from scanner.analysis import (adjust_prices, analyze_all, factor_circuits, factor_crash_now, real_circuits, factor_mcap, factor_fundamentals, factor_promoter,
                               factor_pump_dump, factor_size, factor_surveillance, factor_volume, load_fundamentals,
                               load_fundamentals_table, one_row_per_day)
 from scanner.config import load_config
@@ -91,7 +91,9 @@ def _panel(days, closes=None, bands=None, symbol="ABC", series="EQ", volume=None
     rows = []
     for i, d in enumerate(days):
         c = closes[i]
-        rows.append({"symbol": symbol, "series": series, "close": c, "high": c * 1.01, "low": c * 0.99,
+        prev, hit = closes[i - 1] if i else c, bands.get(i, "")
+        rows.append({"symbol": symbol, "series": series, "close": c,
+                     "high": prev * 1.05 if hit == "H" else c * 1.01, "low": prev * 0.95 if hit == "L" else c * 0.99,
                      "deliv_pct": deliv(i) if callable(deliv) else deliv,
                      "mcap_cr": c * 10 if mcap else float("nan"), "band": bands.get(i, ""),
                      "prev_close": closes[i - 1] if i else float("nan"),
@@ -166,7 +168,7 @@ def test_pump_and_dump_shape_scores_and_explains():
 
 def test_circuit_streak_counts_consecutive_trading_days_only():
     days = _calendar(30)
-    g = _panel(days, bands={3: "H", 4: "H", 5: "H", 7: "H", 8: "L"})
+    g = _panel(days, closes=[10 * 1.05 ** i for i in range(30)], bands={3: "H", 4: "H", 5: "H", 7: "H", 8: "L"})
     pts, det, reasons = factor_circuits(g, days[-1], {d: i for i, d in enumerate(days)}, 25, CFG)
     assert (det["total"], det["upper"], det["lower"]) == (5, 4, 1)
     assert det["max_streak"] == 3 and det["max_streak_type"] == "Upper"
@@ -185,8 +187,9 @@ def test_streak_not_broken_by_holiday():
 def test_old_circuits_count_less_than_recent_ones():
     days = _calendar(800)
     idx = {d: i for i, d in enumerate(days)}
-    old = _panel(days, bands={i: "H" for i in range(0, 40, 2)})          # 20 circuits ~3 years ago
-    new = _panel(days, bands={i: "H" for i in range(700, 740, 2)})       # 20 circuits in the last year
+    zig = [10.5 if i % 2 == 0 else 10.0 for i in range(800)]              # every circuit is a real +5% close
+    old = _panel(days, closes=zig, bands={i: "H" for i in range(0, 40, 2)})          # 20 circuits ~3 years ago
+    new = _panel(days, closes=zig, bands={i: "H" for i in range(700, 740, 2)})       # 20 circuits in the last year
     assert factor_circuits(new, days[-1], idx, 25, CFG)[0] > factor_circuits(old, days[-1], idx, 25, CFG)[0]
 
 
@@ -223,7 +226,9 @@ def test_mcap_swing_is_log_scaled_and_uses_price_without_mcap():
 def test_crash_under_way():
     days = _calendar(100)
     idx = {d: i for i, d in enumerate(days)}
-    g = adjust_prices(_panel(days, closes=[100.0] * 95 + [90.0, 80.0, 70.0, 60.0, 50.0], bands={i: "L" for i in range(95, 100)}))
+    p = _panel(days, closes=[100.0] * 95 + [100 * 0.8 ** k for k in range(1, 6)], bands={i: "L" for i in range(95, 100)})
+    p["low"] = p["close"]                                                    # five real 20% lower circuits
+    g = adjust_prices(p)
     pts, det, reasons = factor_crash_now(g, days[-1], idx, 10, CFG)
     assert pts == pytest.approx(10) and det["lower_streak_30d"] == 5 and len(reasons) == 2
     calm = adjust_prices(_panel(days, closes=[100.0] * 100, bands={i: "L" for i in range(5)}))   # old streak only
@@ -247,6 +252,37 @@ def test_wider_circuit_bands_score_higher():
     assert circ[2][0] < circ[5][0] < circ[10][0] < circ[20][0] and now[2][0] < now[5][0] < now[10][0] < now[20][0]
     assert now[20][1]["lower_streak_loss_pct"] == 36.0 and "20% band" in now[20][2][1][1]
     assert circ[20][1]["bands_12m"] == {"20": 2}
+
+
+def test_pump_under_way_and_flat_price_circuits():
+    days = _calendar(100)
+    idx = {d: i for i, d in enumerate(days)}
+    closes = [100.0] * 98 + [120.0, 144.0]
+    pump = _panel(days, closes=closes, bands={98: "H", 99: "H"})
+    pump["high"] = pump["low"] = pump["close"]
+    pts, det, reasons = factor_crash_now(adjust_prices(pump), days[-1], idx, 10, CFG)
+    assert det["side"] == "pump" and det["upper_streak_gain_pct"] == 44.0 and pts == pytest.approx(5 + 5 * 0.44)
+    assert "2 upper circuits in a row" in reasons[1][1] and "+44%" in reasons[1][1]
+    # listed as hitting the band every day while the price stays put: no streak, no points
+    flat = adjust_prices(_panel(days, closes=[0.18] * 100, bands={i: "H" for i in range(50, 100)}))
+    assert factor_crash_now(flat, days[-1], idx, 10, CFG)[0] == 0
+    pts, det, reasons = factor_circuits(flat, days[-1], idx, 15, CFG)
+    assert pts == 0 and det["total"] == 50 and not any("in a row" in x for _, x in reasons)
+    # wobbling by one paisa for months: the ups and downs cancel out
+    wobble = adjust_prices(_panel(days, closes=[0.19 if i % 2 else 0.18 for i in range(100)], bands={i: "H" for i in range(50, 100)}))
+    assert not any("in a row" in x and "50 upper" in x for _, x in factor_circuits(wobble, days[-1], idx, 15, CFG)[2])
+    assert factor_crash_now(wobble, days[-1], idx, 10, CFG)[1]["upper_streak_gain_pct"] < 6
+
+
+def test_flexible_band_hits_are_not_circuits():
+    """F&O stocks have no fixed band: NSE listed CUPID as an 'upper' hit on two days it crashed (Dec 2026)."""
+    g = pd.DataFrame([
+        ("L", 20.0, 90.0, 80.0, 80.0, 100.0),           # real 20% lower circuit
+        ("H", 0.0, 381.85, 273.0, 292.05, 379.30),      # CUPID 30 Dec 2026
+        ("H", 0.0, 292.05, 198.15, 198.15, 292.05),     # CUPID 31 Dec 2026
+        ("H", 0.0, 102.0, 97.0, 98.0, 100.0),           # +2% by chance, but traded 3% down: no 2% band
+    ], columns=["band", "x", "high", "low", "close", "prev_close"]).assign(symbol="CUPID")
+    assert list(real_circuits(g)) == ["L", "", "", ""]
 
 
 def test_size():
@@ -321,7 +357,7 @@ def _market(n_stocks=100, n_days=300):
     frames = []
     for k in range(n_stocks):
         bands = {i: "H" for i in range(n_days - 2 * k - 1, n_days, 2)} if k < 30 else {}
-        frames.append(_panel(days, symbol=f"S{k:03d}", bands=bands))
+        frames.append(_panel(days, closes=[10.5 if i % 2 else 10.0 for i in range(n_days)], symbol=f"S{k:03d}", bands=bands))
     return days, pd.concat(frames, ignore_index=True)
 
 

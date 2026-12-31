@@ -9,7 +9,7 @@ let META = null, ROWS = null, BYFILE = {};
 const FLAGS = {
   pump: ["Pump & dump shape", (r) => r.factors.pump_dump >= 10],
   circuits: ["Many circuits", (r) => r.factors.circuits >= 9],
-  crash: ["Crash under way", (r) => (r.factors.crash_now || 0) >= 5],
+  crash: ["Pump / crash under way", (r) => (r.factors.crash_now || 0) >= 5],
   volume: ["Volume / delivery", (r) => r.factors.volume >= 7],
   micro: ["Micro-cap (< ₹500 Cr)", (r) => r.mcap_cr !== null && r.mcap_cr < 500],
   promoter: ["Promoter selling", (r) => r.promoter_change !== null && r.promoter_change !== undefined && r.promoter_change <= -1],
@@ -119,7 +119,7 @@ function todayView() {
     <section class="hero">
       <div><h1>Today's pump &amp; dump <em>suspects.</em></h1>
         <p class="lede">Every NSE stock and BSE-only stock, re-scored each weekday evening on eight warning signs: sharp run-ups followed by crashes,
-          big market-cap swings, repeated circuits, a crash under way, abnormal volume, exchange surveillance, price far ahead of fundamentals and tiny size. Click any stock to see why.</p></div>
+          big market-cap swings, repeated circuits, a pump or crash under way, abnormal volume, exchange surveillance, price far ahead of fundamentals and tiny size. Click any stock to see why.</p></div>
       <div class="card">
         <div class="muted" style="font-size:13px">${num(total)} NSE &amp; BSE stocks screened · data as of ${fdate(META.as_of)}</div>
         <div class="levelbar" role="img" aria-label="Share of stocks per risk level">${LEVELS.map((l) => `<span class="${l}" style="width:${L[l] / total * 100}%"></span>`).join("")}</div>
@@ -352,11 +352,11 @@ function methodView() {
       <table class="ftable"><thead><tr><th>Signal</th><th class="num">Points</th><th>What it looks for</th></tr></thead><tbody>
       <tr><td>Pump &amp; dump shape</td><td class="num">${W.pump_dump}</td><td>The price multiplied within about 6 months (full credit at ${S.pump_full_multiple}x) and then
         fell (full credit at −${S.dump_full_drop * 100}%). A run-up that hasn't crashed yet earns half.</td></tr>
-      <tr><td>Circuits</td><td class="num">${W.circuits}</td><td>How often the stock hit its upper or lower price band, and the strongest run of same-direction circuits on consecutive trading days. Wider bands count more: one 20% circuit counts as much as six 2% ones.</td></tr>
+      <tr><td>Circuits</td><td class="num">${W.circuits}</td><td>How often the stock hit its upper or lower price band, and the strongest run of same-direction circuits on consecutive trading days. Wider bands count more: one 20% circuit counts as much as six 2% ones. Only the actual closing move counts, so a stock that touches its band without moving scores little. F&O stocks have no fixed band, so flexible-band hits in NSE's file are ignored.</td></tr>
       <tr><td>Volume &amp; delivery</td><td class="num">${W.volume}</td><td>Days with volume ${S.volume_spike_multiple}x+ the stock's usual level, and rallies where far fewer
         shares than usual were actually taken into delivery (a sign of speculative churn).</td></tr>
       <tr><td>Market-cap swing</td><td class="num">${W.mcap}</td><td>How far market cap swung between its 2-year high and low (full credit at ${S.mcap_swing_full_multiple}x). BSE-only stocks have no daily market-cap file, so their split-adjusted price is used.</td></tr>
-      <tr><td>Crash under way</td><td class="num">${W.crash_now}</td><td>A fall happening now: how far the price is below its 60-day high (full credit at −${S.crash_full_drop * 100}%) and the loss from lower circuits in a row in the last month (full credit at −${Math.round(S.crash_full_streak_loss * 100)}%, i.e. two 20% circuits).</td></tr>
+      <tr><td>Pump or crash under way</td><td class="num">${W.crash_now}</td><td>A move happening now; the stronger side counts. <b>Crash:</b> how far the price is below its 60-day high (full credit at −${S.crash_full_drop * 100}%) and the loss from lower circuits in a row in the last month (full credit at −${Math.round(S.crash_full_streak_loss * 100)}%, i.e. two 20% circuits). <b>Pump:</b> how far it is above its 60-day low (full credit at +${S.pump_now_full_rise * 100}%) and the gain from upper circuits in a row in the last month (full credit at +${Math.round(S.pump_now_full_streak_gain * 100)}%).</td></tr>
       <tr><td>Size</td><td class="num">${W.size}</td><td>Micro-caps, penny prices and SME-platform stocks are easier to move.</td></tr>
       <tr><td>Price vs fundamentals</td><td class="num">${W.fundamentals}</td><td>The price running far ahead of the business: almost no sales or a market cap many times annual sales, a PE several times its industry's,
         a big 6-month rally while the company is loss-making or profits are falling, profit not backed by cash flow, or a very high price-to-book.

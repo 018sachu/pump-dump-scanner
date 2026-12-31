@@ -35,6 +35,9 @@
   "_crash": "Crash under way: fall from the 60-day high, and loss from lower circuits in a row within the last 30 days, for full credit (half each). 0.36 = two 20% circuits.",
   "crash_full_drop": 0.5,
   "crash_full_streak_loss": 0.36,
+  "_pump_now": "Pump under way: rise from the 60-day low, and gain from upper circuits in a row within the last 30 days, for full credit (half each). 0.44 = two 20% circuits.",
+  "pump_now_full_rise": 1.0,
+  "pump_now_full_streak_gain": 0.44,
 
   "_levels": "Relative risk levels: share of stocks (%) in each level from the top of the ranking, each with a minimum score.",
   "_levels_per_exchange": "Rank NSE and BSE-only stocks separately when giving levels.",

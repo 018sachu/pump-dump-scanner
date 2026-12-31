@@ -7,7 +7,8 @@ Score (0-100), weights in config.json ("weights"):
                       BSE-only stocks have no market-cap history, so their adjusted price is used
     circuits      15  recency-weighted circuit count + strongest recent same-direction streak, both
                       weighted by price band (a 20% circuit counts far more than a 2% or 5% one)
-    crash_now     10  a crash under way: fall from the 60-day high + lower circuits in a row this month
+    crash_now     10  a pump or crash under way (the stronger one): move from the 60-day low / high +
+                      the size of this month's upper / lower circuit streak
     volume        10  volume spikes vs the stock's own normal + rallies on unusually low delivery %
     surveillance  10  NSE's own measures: GSM, ASM, ESM, trade-for-trade, unsolicited SMS /
                       social-media tips, heavy pledging, very few traders
@@ -34,7 +35,7 @@ BSE_SURVEILLANCE_GROUPS = {"T", "XT", "TS", "Z", "ZP", "ZY", "MT"}   # BSE group
 BSE_SME_GROUPS = {"M", "MT", "MS"}
 FACTORS = ["pump_dump", "mcap", "circuits", "crash_now", "volume", "surveillance", "fundamentals", "size"]
 FACTOR_LABELS = {"pump_dump": "Pump & dump shape", "circuits": "Circuits", "volume": "Volume & delivery",
-                 "mcap": "Market-cap swing", "size": "Size", "crash_now": "Crash under way",
+                 "mcap": "Market-cap swing", "size": "Size", "crash_now": "Pump or crash under way",
                  "surveillance": "Exchange surveillance", "fundamentals": "Price vs fundamentals"}
 LEVELS = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
 
@@ -167,25 +168,55 @@ def factor_pump_dump(g: pd.DataFrame, asof: pd.Timestamp, w: float, cfg: dict) -
 CIRCUIT_BANDS = np.array([2, 5, 10, 20])
 
 
+def real_circuits(g: pd.DataFrame) -> pd.Series:
+    """The band flags that are real fixed-band circuits; the rest become ''.
+
+    NSE's band-hit file also lists stocks without a fixed band (F&O stocks, ETFs) when their flexible band is
+    touched or moved, even as an upper hit on a day the stock crashed. A real circuit has the day's high (low)
+    exactly 2, 5, 10 or 20% from the previous close, and nothing traded beyond that band on the other side."""
+    flag = g["band"]
+    if "prev_close" not in g or str(g["symbol"].iloc[0]).startswith("BSE:"):
+        return flag                                     # BSE-only circuits are already detected from exact bands
+    pc = g["prev_close"].astype(float).to_numpy()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        up = (g["high"].to_numpy(dtype=float) / pc - 1) * 100
+        dn = (1 - g["low"].to_numpy(dtype=float) / pc) * 100
+        tick = np.maximum(0.1, 5 / pc)                  # price-tick rounding (Rs 0.05), in % of the price
+    is_up = (flag == "H").to_numpy()
+    hit, other = np.where(is_up, up, dn), np.where(is_up, dn, up)
+    ok = ~(pc > 0)                                      # can't check without a previous close: keep
+    for b in CIRCUIT_BANDS:
+        tol = np.minimum(tick, b * 0.5)
+        ok |= (np.abs(hit - b) <= tol) & (other <= b + tol)
+    return flag.where(ok, "")
+
+
 def circuit_streaks(g: pd.DataFrame, day_index: dict) -> pd.DataFrame:
-    """One row per circuit: date, flag, band (2/5/10/20 %), run (length of the same-direction streak so far),
-    move (compounded size of the streak so far, as |log|) and bands (the streak's bands so far).
+    """One row per circuit: date, flag, band (2/5/10/20 %), real (0-1: how much of the band the close actually
+    moved), run (length of the same-direction streak so far), move (net compounded closing move of the streak so far,
+    as |log|) and bands (the streak's bands so far).
+
+    NSE lists a stock as hitting its band even when the price barely moves (e.g. a ₹0.18 share, where one paisa is
+    more than the band), so what counts is the closing move, not the band.
 
     The band isn't in NSE's file, so it is read from the day's high (low) against the previous close."""
     h = g[g["band"].isin(["H", "L"])]
     prev = h["prev_close"].astype(float) if "prev_close" in h else pd.Series(np.nan, index=h.index)
     rows, last_i, last_f, run, move, bands = [], None, None, 0, 0.0, []
-    for ts, flag, hi, lo, pc in zip(h["date"], h["band"], h["high"], h["low"], prev):
+    for ts, flag, hi, lo, close, pc in zip(h["date"], h["band"], h["high"], h["low"], h["close"], prev):
         pct = abs((hi if flag == "H" else lo) / pc - 1) * 100 if pc and pc > 0 else np.nan
         b = int(CIRCUIT_BANDS[np.abs(CIRCUIT_BANDS - pct).argmin()]) if pct == pct else 5
         i = day_index[ts]
         if not (last_i is not None and i - last_i == 1 and flag == last_f):
             run, move, bands = 0, 0.0, []
         run, bands = run + 1, bands + [b]
-        move += float(np.log1p(b / 100) if flag == "H" else -np.log1p(-b / 100))
-        rows.append((ts, flag, b, run, move, bands))
+        full = float(np.log1p(b / 100) if flag == "H" else -np.log1p(-b / 100))
+        part = float(np.log(close / pc)) * (1 if flag == "H" else -1) / full if pct == pct and close > 0 else 1.0
+        real = _clip01(part)
+        move += full * max(-1.0, min(1.0, part))                          # net: days that closed back down subtract
+        rows.append((ts, flag, b, real, run, move, bands))
         last_i, last_f = i, flag
-    return pd.DataFrame(rows, columns=["date", "flag", "band", "run", "move", "bands"])
+    return pd.DataFrame(rows, columns=["date", "flag", "band", "real", "run", "move", "bands"])
 
 
 def band_text(bands: list) -> str:
@@ -207,7 +238,7 @@ def factor_circuits(g: pd.DataFrame, asof: pd.Timestamp, day_index: dict, w: flo
         return 0.0, det, []
     ages = (asof - hits["date"]).dt.days.to_numpy()
     st = circuit_streaks(g, day_index)
-    weighted = float((recency_weight(ages) * st["band"].map(lambda b: cfg["band_weights"][str(b)]).to_numpy(dtype=float)).sum())
+    weighted = float((recency_weight(ages) * st["real"].to_numpy() * st["band"].map(lambda b: cfg["band_weights"][str(b)]).to_numpy(dtype=float)).sum())
     last = ages <= 365
     det.update(last_12m=int(last.sum()), upper_12m=int((last & (hits["band"] == "H").to_numpy()).sum()),
                lower_12m=int((last & (hits["band"] == "L").to_numpy()).sum()),
@@ -228,7 +259,7 @@ def factor_circuits(g: pd.DataFrame, asof: pd.Timestamp, day_index: dict, w: flo
     elif det["total"] >= 10:
         reasons.append((total_pts, f"{det['total']} circuits in the last 5 years, none in the last 12 months"))
     n, f, bands = int(st["run"][j]), st["flag"][j], st["bands"][j]
-    if n >= 3 or (n == 2 and max(bands) == 20):
+    if (n >= 3 or (n == 2 and max(bands) == 20)) and st["move"][j] >= 0.05:   # not a flat price touching its band
         det["recent_streak"] = n
         reasons.append((streak_pts, f"{n} {'upper' if f == 'H' else 'lower'} circuits in a row ({band_text(bands)}, {_month(st['date'][j])})"))
     return total_pts + streak_pts, det, reasons
@@ -286,24 +317,41 @@ def factor_mcap(g: pd.DataFrame, asof: pd.Timestamp, w: float, cfg: dict) -> tup
 
 
 def factor_crash_now(g: pd.DataFrame, asof: pd.Timestamp, day_index: dict, w: float, cfg: dict) -> tuple[float, dict, list]:
-    """A crash happening now: fall from the 60-day high (half) + the loss from lower circuits in a row in the
-    last 30 days (half), so 20% circuits count far more than 2% or 5% ones."""
+    """A pump or a crash happening now; the stronger side counts.
+
+    Crash: fall from the 60-day high (half) + the loss in this month's lower-circuit streak (half).
+    Pump:  rise from the 60-day low (half) + the gain in this month's upper-circuit streak (half)."""
     c = g["adj_close"].to_numpy(dtype=float)
-    drop = 1 - c[-1] / np.nanmax(c[-60:])
+    lo = np.nanmin(c[-60:])
+    drop, rise = 1 - c[-1] / np.nanmax(c[-60:]), (c[-1] / lo - 1 if lo > 0 else 0.0)
     st = circuit_streaks(g, day_index)
-    st = st[(st["flag"] == "L") & ((asof - pd.to_datetime(st["date"])).dt.days <= 30)] if len(st) else st
-    best, loss, bands = 0, 0.0, []
-    if len(st):
-        k = st["move"].idxmax()
-        best, loss, bands = int(st["run"][k]), 1 - float(np.exp(-st["move"][k])), st["bands"][k]
-    drop_pts = (w / 2) * _clip01(drop / cfg["crash_full_drop"])
-    streak_pts = (w / 2) * _clip01(loss / cfg["crash_full_streak_loss"])
+    st = st[(asof - pd.to_datetime(st["date"])).dt.days <= 30] if len(st) else st
+
+    def strongest(flag):
+        x = st[st["flag"] == flag]
+        if x.empty:
+            return 0, 0.0, []
+        k = x["move"].idxmax()
+        return int(x["run"][k]), float(x["move"][k]), x["bands"][k]
+    (ln, lm, lb), (un, um, ub) = strongest("L"), strongest("H")
+    loss, gain = 1 - float(np.exp(-lm)), float(np.exp(um)) - 1
+    crash = ((w / 2) * _clip01(drop / cfg["crash_full_drop"]), (w / 2) * _clip01(loss / cfg["crash_full_streak_loss"]))
+    pump = ((w / 2) * _clip01(rise / cfg["pump_now_full_rise"]), (w / 2) * _clip01(gain / cfg["pump_now_full_streak_gain"]))
+    side = "pump" if sum(pump) > sum(crash) else "crash"
     reasons = []
-    if drop >= 0.2:
-        reasons.append((drop_pts, f"Down {drop:.0%} from its high of the last 60 trading days"))
-    if best >= 2:
-        reasons.append((streak_pts, f"{best} lower circuits in a row within the last month ({band_text(bands)}): about −{loss:.0%}"))
-    return drop_pts + streak_pts, {"drop_60d_pct": round(drop * 100, 1), "lower_streak_30d": best, "lower_streak_loss_pct": round(loss * 100, 1)}, reasons
+    if side == "crash":
+        if drop >= 0.2:
+            reasons.append((crash[0], f"Down {drop:.0%} from its high of the last 60 trading days"))
+        if ln >= 2 and loss >= 0.03:
+            reasons.append((crash[1], f"{ln} lower circuits in a row within the last month ({band_text(lb)}): about −{loss:.0%}"))
+    else:
+        if rise >= 0.3:
+            reasons.append((pump[0], f"Up {rise:.0%} from its low of the last 60 trading days"))
+        if un >= 2 and gain >= 0.03:
+            reasons.append((pump[1], f"{un} upper circuits in a row within the last month ({band_text(ub)}): about +{gain:.0%}"))
+    det = {"side": side, "drop_60d_pct": round(drop * 100, 1), "lower_streak_30d": ln, "lower_streak_loss_pct": round(loss * 100, 1),
+           "rise_60d_pct": round(rise * 100, 1), "upper_streak_30d": un, "upper_streak_gain_pct": round(gain * 100, 1)}
+    return sum(pump if side == "pump" else crash), det, reasons
 
 
 def factor_size(series: str, mcap: float | None, price: float, w: float) -> tuple[float, dict, list]:
@@ -562,6 +610,7 @@ def score_stock(g: pd.DataFrame, asof: pd.Timestamp, day_index: dict, promoter: 
                 trades: dict | None = None, fund: dict | None = None) -> dict:
     W = cfg["weights"]
     g = adjust_prices(g, actions)
+    g["band"] = real_circuits(g)
     series = g["series"].iloc[-1]
     m_rows = g.dropna(subset=["mcap_cr"])
     cur_mcap = float(m_rows["mcap_cr"].iloc[-1]) if len(m_rows) and (asof - m_rows["date"].iloc[-1]).days <= 30 else None

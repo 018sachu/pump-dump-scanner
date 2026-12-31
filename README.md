@@ -50,8 +50,8 @@ Each stock gets up to 100 points from eight warning signs. Weights and threshold
 |---|---|---|
 | Pump & dump shape | 20 | Price multiplied within ~6 months (full credit at 3x) and then fell (full at −50%). A run-up that hasn't crashed yet earns half. |
 | Market-cap swing | 20 | 2-year market-cap high / low on a log scale (full credit at 6x). BSE-only stocks have no market-cap history, so their split-adjusted price is used. |
-| Circuits | 15 | Recency-weighted count of upper/lower circuits, plus the strongest run of same-direction circuits on consecutive trading days. Both are weighted by price band (2% / 5% / 10% / 20%), so 20% circuits count most. |
-| Crash under way | 10 | Fall from the 60-day high (full at −50%) and the loss from lower circuits in a row in the last month (full at −36%, i.e. two 20% circuits). |
+| Circuits | 15 | Recency-weighted count of upper/lower circuits, plus the strongest run of same-direction circuits on consecutive trading days. Both are weighted by price band (2% / 5% / 10% / 20%), so 20% circuits count most, and by how far the close actually moved. Hits that don't match a fixed 2/5/10/20% band (F&O stocks, ETFs) are ignored. |
+| Pump or crash under way | 10 | The stronger of: **crash** (fall from the 60-day high, full at −50%, and the loss from lower circuits in a row in the last month, full at −36%) or **pump** (rise from the 60-day low, full at +100%, and the gain from upper circuits in a row, full at +44%). |
 | Volume & delivery | 10 | Days with volume 5x+ the stock's 120-day median (log scale), and rallies (+5% days) where delivery % is far below the stock's usual. |
 | Exchange surveillance | 10 | NSE's own measures today: GSM, ASM (long/short term), ESM, BE/BZ, unsolicited-SMS and social-media alerts, pledged/encumbered promoter shares, insolvency, very few traders. |
 | Price vs fundamentals | 10 | Price far ahead of the business: almost no sales or market cap ≥ 20x sales, PE > 3x the industry's, a 50%+ 6-month rally while loss-making or profits falling, profit not backed by cash flow, price-to-book > 15. From `inputs/fundamentals.csv`. |
