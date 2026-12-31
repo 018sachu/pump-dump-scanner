@@ -7,13 +7,14 @@ import json
 from datetime import date, timedelta
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 from openpyxl import load_workbook
 
 from scanner import nse
 from scanner import fundamentals as fx
-from scanner.analysis import (adjust_prices, analyze_all, factor_circuits, factor_fundamentals, factor_promoter,
+from scanner.analysis import (adjust_prices, analyze_all, factor_circuits, factor_crash_now, factor_mcap, factor_fundamentals, factor_promoter,
                               factor_pump_dump, factor_size, factor_surveillance, factor_volume, load_fundamentals,
                               load_fundamentals_table, one_row_per_day)
 from scanner.config import load_config
@@ -201,10 +202,51 @@ def test_volume_spikes_and_low_delivery_rallies():
     pts, det, reasons = factor_volume(g, days[-1], 20, CFG)
     assert det["volume_spike_days_12m"] == 10
     assert det["delivery_on_up_days"] == 10.0 and det["delivery_usual"] == 60.0
-    assert pts == pytest.approx(20, abs=0.1)
+    assert pts == pytest.approx(20 * (0.8 * np.log1p(10) / np.log1p(40) + 0.2), abs=0.1)
     assert len(reasons) == 2
     no_volume = adjust_prices(_panel(days, volume=float("nan")))
     assert factor_volume(no_volume, days[-1], 20, CFG)[0] == 0
+
+
+def test_mcap_swing_is_log_scaled_and_uses_price_without_mcap():
+    days = _calendar(100)
+    g = adjust_prices(_panel(days, closes=[10.0] * 50 + [60.0] * 50))
+    g["mcap_cr"] = [100.0] * 50 + [600.0] * 50
+    assert factor_mcap(g, days[-1], 20, CFG)[0] == pytest.approx(20)
+    g["mcap_cr"] = [100.0] * 50 + [600.0 ** 0.5 * 10] * 50                    # sqrt(6)x: half the log distance
+    assert factor_mcap(g, days[-1], 20, CFG)[0] == pytest.approx(10)
+    g["mcap_cr"] = np.nan                                                    # BSE-only: price stands in
+    pts, det, reasons = factor_mcap(g, days[-1], 20, CFG)
+    assert pts > 0 and det["basis"] == "price" and reasons[0][1].startswith("Share price moved")
+
+
+def test_crash_under_way():
+    days = _calendar(100)
+    idx = {d: i for i, d in enumerate(days)}
+    g = adjust_prices(_panel(days, closes=[100.0] * 95 + [90.0, 80.0, 70.0, 60.0, 50.0], bands={i: "L" for i in range(95, 100)}))
+    pts, det, reasons = factor_crash_now(g, days[-1], idx, 10, CFG)
+    assert pts == pytest.approx(10) and det["lower_streak_30d"] == 5 and len(reasons) == 2
+    calm = adjust_prices(_panel(days, closes=[100.0] * 100, bands={i: "L" for i in range(5)}))   # old streak only
+    assert factor_crash_now(calm, days[-1], idx, 10, CFG)[0] == 0
+
+
+def test_wider_circuit_bands_score_higher():
+    days = _calendar(100)
+    idx = {d: i for i, d in enumerate(days)}
+
+    def crash(band, n=2):
+        closes = [100.0] * (100 - n)
+        for _ in range(n):
+            closes.append(closes[-1] * (1 - band / 100))
+        p = _panel(days, closes=closes, bands={i: "L" for i in range(100 - n, 100)})
+        p["high"] = p["low"] = p["close"]
+        p["prev_close"] = [100.0] + closes[:-1]
+        return adjust_prices(p)
+    circ = {b: factor_circuits(crash(b), days[-1], idx, 15, CFG) for b in (2, 5, 10, 20)}
+    now = {b: factor_crash_now(crash(b), days[-1], idx, 10, CFG) for b in (2, 5, 10, 20)}
+    assert circ[2][0] < circ[5][0] < circ[10][0] < circ[20][0] and now[2][0] < now[5][0] < now[10][0] < now[20][0]
+    assert now[20][1]["lower_streak_loss_pct"] == 36.0 and "20% band" in now[20][2][1][1]
+    assert circ[20][1]["bands_12m"] == {"20": 2}
 
 
 def test_size():
@@ -292,7 +334,8 @@ def test_levels_are_relative_with_minimum_scores():
     assert all(r["risk_score"] >= CFG["levels"]["critical_min_score"] for r in by["CRITICAL"])
     assert all(r["risk_score"] < CFG["levels"]["medium_min_score"] or r["rank"] > 30 for r in by["LOW"])
     top = min(results, key=lambda r: r["rank"])
-    assert top["symbol"] == "S029" and top["reasons"]                     # most circuits ranks first
+    assert top["symbol"] in ("S028", "S029") and top["reasons"]           # rounded scores can tie
+    assert max(results, key=lambda r: r["factors"]["circuits"])["symbol"] == "S029"   # most circuits scores highest
 
 
 def test_analyze_all_skips_inactive_and_short_history():
@@ -304,7 +347,8 @@ def test_analyze_all_skips_inactive_and_short_history():
     by = {r["symbol"]: r for r in results}
     assert set(by) == {"ABC", "NEW"} and "error" in by["NEW"]
     abc = by["ABC"]
-    assert abc["company"] == "Abc Ltd" and abc["factors"]["promoter"] == 3      # 72% holding: 70-74% band
+    assert abc["company"] == "Abc Ltd" and "promoter" not in abc["factors"]
+    assert abc["promoter_notes"] == ["Promoters hold 72.0%, leaving a small free float"]    # shown, not scored
     assert abc["circuit_analysis"]["max_streak"] == 2
     assert meta["as_of"] == str(days[-1].date())
 

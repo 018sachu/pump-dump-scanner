@@ -34,7 +34,7 @@ FUNDAMENTALS = ROOT / "inputs" / "fundamentals.csv"
 SCORES = ROOT / "store" / "scores"
 KEEP_SCORE_FILES = 60
 LEVEL_RANK = {lv: i for i, lv in enumerate(reversed(LEVELS))}  # LOW 0 .. CRITICAL 3
-MODEL_VERSION = 4  # bump when the scoring logic changes, so "what changed" compares like with like
+MODEL_VERSION = 5  # bump when the scoring logic changes, so "what changed" compares like with like
 
 
 def model_id(cfg: dict) -> str:
@@ -226,7 +226,7 @@ def main() -> int:
                 factor_labels=FACTOR_LABELS, factor_order=FACTORS,
                 settings={k: cfg[k] for k in ("weights", "levels", "lookback_years", "min_trading_days",
                                               "pump_full_multiple", "dump_full_drop", "volume_spike_multiple",
-                                              "mcap_var_threshold_pct", "promoter_drop_full_pp")})
+                                              "mcap_swing_full_multiple", "crash_full_drop", "crash_full_streak_loss", "band_weights", "levels_per_exchange")})
     dump(API / "meta.json", clean(meta))
     dump(API / "scores.json", clean(rows))
     for r in scored:

@@ -7,9 +7,10 @@ let META = null, ROWS = null, BYFILE = {};
 
 // Quick filters on the explorer: label, test.
 const FLAGS = {
-  pump: ["Pump & dump shape", (r) => r.factors.pump_dump >= 12.5],
-  circuits: ["Many circuits", (r) => r.factors.circuits >= 12.5],
-  volume: ["Volume / delivery", (r) => r.factors.volume >= 8],
+  pump: ["Pump & dump shape", (r) => r.factors.pump_dump >= 10],
+  circuits: ["Many circuits", (r) => r.factors.circuits >= 9],
+  crash: ["Crash under way", (r) => (r.factors.crash_now || 0) >= 5],
+  volume: ["Volume / delivery", (r) => r.factors.volume >= 7],
   micro: ["Micro-cap (< ₹500 Cr)", (r) => r.mcap_cr !== null && r.mcap_cr < 500],
   promoter: ["Promoter selling", (r) => r.promoter_change !== null && r.promoter_change !== undefined && r.promoter_change <= -1],
   surv: ["Exchange surveillance", (r) => r.factors.surveillance > 0],
@@ -118,7 +119,7 @@ function todayView() {
     <section class="hero">
       <div><h1>Today's pump &amp; dump <em>suspects.</em></h1>
         <p class="lede">Every NSE stock and BSE-only stock, re-scored each weekday evening on eight warning signs: sharp run-ups followed by crashes,
-          repeated circuits, abnormal volume, market-cap swings, tiny size, promoter selling, price far ahead of fundamentals and exchange surveillance. Click any stock to see why.</p></div>
+          big market-cap swings, repeated circuits, a crash under way, abnormal volume, exchange surveillance, price far ahead of fundamentals and tiny size. Click any stock to see why.</p></div>
       <div class="card">
         <div class="muted" style="font-size:13px">${num(total)} NSE &amp; BSE stocks screened · data as of ${fdate(META.as_of)}</div>
         <div class="levelbar" role="img" aria-label="Share of stocks per risk level">${LEVELS.map((l) => `<span class="${l}" style="width:${L[l] / total * 100}%"></span>`).join("")}</div>
@@ -280,8 +281,8 @@ async function stockView(file) {
       </div>
       <div class="card"><h2 style="margin-bottom:14px">Score breakdown</h2><div class="fbars">
         ${F.map((k) => `<div class="fbar"><span>${esc(labels[k])}</span><div class="track"><div class="fill" style="width:${(r.factors[k] / W[k]) * 100}%"></div></div><span class="v">${num(r.factors[k], 1)}/${W[k]}</span></div>`).join("")}</div>
-        <p class="legend">${(r.promoter_holding === null || r.promoter_holding === undefined) && !r.promoter_trades ? "No shareholding or promoter-trade data matched this company, so the promoter factor is 0. " : ""}
-          ${META.volume_data_from ? "" : "Volume data is still being collected, so the volume factor only uses delivery % for now."}</p></div>
+        ${(r.promoter_notes || []).length ? `<p class="legend"><b>Promoters (not scored):</b> ${r.promoter_notes.map(esc).join(". ")}.</p>` : ""}
+        <p class="legend">          ${META.volume_data_from ? "" : "Volume data is still being collected, so the volume factor only uses delivery % for now."}</p></div>
     </div>
     <div class="card" style="margin-top:16px"><h2>Price, circuits and volume</h2><div class="chart" id="pc" style="margin-top:10px"></div>
       <p class="legend">Weekly closing price, adjusted for splits and bonuses. ▲ weeks with upper circuits, ▼ weeks with lower circuits. Bars at the bottom show weekly volume.</p>
@@ -351,25 +352,22 @@ function methodView() {
       <table class="ftable"><thead><tr><th>Signal</th><th class="num">Points</th><th>What it looks for</th></tr></thead><tbody>
       <tr><td>Pump &amp; dump shape</td><td class="num">${W.pump_dump}</td><td>The price multiplied within about 6 months (full credit at ${S.pump_full_multiple}x) and then
         fell (full credit at −${S.dump_full_drop * 100}%). A run-up that hasn't crashed yet earns half.</td></tr>
-      <tr><td>Circuits</td><td class="num">${W.circuits}</td><td>How often the stock hit its upper or lower price band, and the longest run of same-direction circuits on consecutive trading days.</td></tr>
+      <tr><td>Circuits</td><td class="num">${W.circuits}</td><td>How often the stock hit its upper or lower price band, and the strongest run of same-direction circuits on consecutive trading days. Wider bands count more: one 20% circuit counts as much as six 2% ones.</td></tr>
       <tr><td>Volume &amp; delivery</td><td class="num">${W.volume}</td><td>Days with volume ${S.volume_spike_multiple}x+ the stock's usual level, and rallies where far fewer
         shares than usual were actually taken into delivery (a sign of speculative churn).</td></tr>
-      <tr><td>Market-cap swing</td><td class="num">${W.mcap}</td><td>How far market cap swung between its 2-year high and low (full credit at ${S.mcap_var_threshold_pct}%).</td></tr>
+      <tr><td>Market-cap swing</td><td class="num">${W.mcap}</td><td>How far market cap swung between its 2-year high and low (full credit at ${S.mcap_swing_full_multiple}x). BSE-only stocks have no daily market-cap file, so their split-adjusted price is used.</td></tr>
+      <tr><td>Crash under way</td><td class="num">${W.crash_now}</td><td>A fall happening now: how far the price is below its 60-day high (full credit at −${S.crash_full_drop * 100}%) and the loss from lower circuits in a row in the last month (full credit at −${Math.round(S.crash_full_streak_loss * 100)}%, i.e. two 20% circuits).</td></tr>
       <tr><td>Size</td><td class="num">${W.size}</td><td>Micro-caps, penny prices and SME-platform stocks are easier to move.</td></tr>
-      <tr><td>Promoter selling &amp; holding</td><td class="num">${W.promoter}</td><td>Promoters selling over the last year: net market sales from their SAST disclosures or the fall in quarterly
-        holding, plus shares sold by lenders after pledge invocation (full credit at ${S.promoter_drop_full_pp}% of the company; 25% extra when the selling happened around the price peak).
-        Also very high promoter holding (74%+), which leaves little free float.
-        ${META.promoter_trades && META.promoter_trades.transactions ? `Promoter trades loaded: ${num(META.promoter_trades.transactions)} up to ${fdate(META.promoter_trades.latest)}.` : ""}
-        ${META.shareholding && META.shareholding.matched ? `From NSE shareholding filings: ${num(META.shareholding.matched)} companies matched, latest quarter ${fdate(META.shareholding.latest_as_on)}.` : "Not loaded yet."}</td></tr>
       <tr><td>Price vs fundamentals</td><td class="num">${W.fundamentals}</td><td>The price running far ahead of the business: almost no sales or a market cap many times annual sales, a PE several times its industry's,
         a big 6-month rally while the company is loss-making or profits are falling, profit not backed by cash flow, or a very high price-to-book.
         ${META.fundamentals_table ? `From a fundamentals export covering ${num(META.fundamentals_table)} companies.` : "Not loaded yet."}</td></tr>
       <tr><td>Exchange surveillance</td><td class="num">${W.surveillance}</td><td>NSE's own measures on the stock today: GSM, ASM, ESM, trade-for-trade (BE/BZ), alerts about unsolicited SMS or social-media tips,
         heavy promoter pledging and very few active traders. ${META.surveillance_date ? `${num(META.surveillance_flagged)} stocks flagged as of ${fdate(META.surveillance_date)}.` : ""}</td></tr>
       </tbody></table>
-      <p class="muted" style="font-size:13px">Recent behaviour counts more: events in the last 12 months count fully, 1–2 years ago half, older ones a quarter.</p></div>
+      <p class="muted" style="font-size:13px">Recent behaviour counts more: events in the last 12 months count fully, 1–2 years ago half, older ones a quarter.
+        Promoter selling and holding are shown on each stock page where available, but don't affect the score, because the filings aren't available as a free daily file.</p></div>
     <div class="card"><h2 style="margin-bottom:10px">Risk levels</h2>
-      <p>Levels are relative, so the list stays focused whatever the market is doing:</p>
+      <p>Levels are relative, so the list stays focused whatever the market is doing${S.levels_per_exchange ? ". NSE stocks and BSE-only stocks are ranked separately" : ""}:</p>
       <p>${lvl("CRITICAL")} top ${L.critical_top_pct}% (score ${L.critical_min_score}+) &nbsp; ${lvl("HIGH")} next ${L.high_next_pct}% (${L.high_min_score}+)
         &nbsp; ${lvl("MEDIUM")} next ${L.medium_next_pct}% (${L.medium_min_score}+) &nbsp; ${lvl("LOW")} everything else.</p></div>
     <div class="card"><h2 style="margin-bottom:10px">Words used on this site</h2><dl class="gloss">

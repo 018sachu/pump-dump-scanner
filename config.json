@@ -5,9 +5,9 @@
   "min_trading_days": 60,
 
   "_weights": "Points per factor (should add up to 100).",
-  "weights": {"pump_dump": 25, "circuits": 15, "volume": 15, "mcap": 5, "size": 5, "promoter": 15, "surveillance": 10, "fundamentals": 10},
+  "weights": {"pump_dump": 20, "mcap": 20, "circuits": 15, "crash_now": 10, "volume": 10, "surveillance": 10, "fundamentals": 10, "size": 5},
 
-  "_promoter_drop_full_pp": "Promoter selling: a fall in promoter holding of this many percentage points over ~a year earns full credit (from 1 point up).",
+  "_promoter_drop_full_pp": "Not scored since v5 (the filings need manual downloads); only used for the promoter note on the stock page.",
   "promoter_drop_full_pp": 10,
 
   "_pump_full_multiple": "Pump & dump: a rise of this many times within ~6 months earns the full pump credit (half the factor without a later crash).",
@@ -16,21 +16,29 @@
   "dump_full_drop": 0.5,
 
   "_circuits_full_weighted": "Circuits: recency-weighted circuit count for full 'count' credit (last 12 months x1, 1-2 years x0.5, older x0.25).",
-  "circuits_full_weighted": 30,
-  "_streak_full": "Circuits: recency-weighted longest same-direction streak for full 'streak' credit.",
-  "streak_full": 5,
+  "circuits_full_weighted": 60,
+  "_streak_full": "Circuits: recency-weighted same-direction streak for full 'streak' credit.",
+  "streak_full_move": 0.5,
+  "_band_weights": "Circuits: how much one circuit counts, by price band in %. A 20% band moves the price far faster than 2% or 5%.",
+  "band_weights": {"2": 0.5, "5": 1, "10": 1.5, "20": 3},
 
   "_volume_spike_multiple": "Volume: a day counts as a spike at this multiple of the stock's 120-day median volume.",
   "volume_spike_multiple": 5,
-  "_volume_spikes_full": "Volume: recency-weighted number of spike days for full credit.",
-  "volume_spikes_full": 8,
+  "_volume_spikes_full": "Volume: recency-weighted number of spike days for full credit (log scale).",
+  "volume_spikes_full": 40,
   "_delivery_gap_full": "Delivery: percentage points by which delivery on big up-days (+5%) is below usual, for full credit.",
   "delivery_gap_full": 25,
 
-  "_mcap_var_threshold_pct": "Market cap: swing (peak vs trough over 2 years, %) for full credit.",
-  "mcap_var_threshold_pct": 500,
+  "_mcap_swing_full_multiple": "Market-cap swing: 2-year high / low multiple for full credit (log scale). BSE-only stocks use the adjusted price.",
+  "mcap_swing_full_multiple": 6,
+
+  "_crash": "Crash under way: fall from the 60-day high, and loss from lower circuits in a row within the last 30 days, for full credit (half each). 0.36 = two 20% circuits.",
+  "crash_full_drop": 0.5,
+  "crash_full_streak_loss": 0.36,
 
   "_levels": "Relative risk levels: share of stocks (%) in each level from the top of the ranking, each with a minimum score.",
+  "_levels_per_exchange": "Rank NSE and BSE-only stocks separately when giving levels.",
+  "levels_per_exchange": true,
   "levels": {"critical_top_pct": 2, "high_next_pct": 8, "medium_next_pct": 20,
              "critical_min_score": 40, "high_min_score": 25, "medium_min_score": 12},
 

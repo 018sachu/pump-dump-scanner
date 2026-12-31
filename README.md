@@ -44,18 +44,20 @@ inputs/fundamentals.csv (optional promoter holding) ─────────�
 
 ### The score
 
-Each stock gets up to 100 points from six warning signs. Weights and thresholds are in `config.json`.
+Each stock gets up to 100 points from eight warning signs. Weights and thresholds are in `config.json`.
 
 | Factor | Points | What it looks for |
 |---|---|---|
-| Pump & dump shape | 25 | Price multiplied within ~6 months (full credit at 3x) and then fell (full at −50%). A run-up that hasn't crashed yet earns half. |
-| Circuits | 15 | Recency-weighted count of upper/lower circuits, plus the longest run of same-direction circuits on consecutive trading days. |
-| Volume & delivery | 15 | Days with volume 5x+ the stock's 120-day median, and rallies (+5% days) where delivery % is far below the stock's usual. |
-| Market-cap swing | 5 | 2-year market-cap high vs low (full credit at a 500% swing). |
-| Size | 5 | Micro-cap (< ₹100 / 500 / 1,000 Cr), penny price (< ₹10 / 20), SME platform (SM/ST). |
-| Promoter selling & holding | 15 | Promoters selling over the last 12 months: net market sales from SAST Reg 29 disclosures or the fall in quarterly holding, plus pledge invocations (full credit at 10% of the company, 25% extra around the price peak). Also very high holding (74%+). Needs files in `inputs/` (see [inputs/README.md](inputs/README.md)). |
+| Pump & dump shape | 20 | Price multiplied within ~6 months (full credit at 3x) and then fell (full at −50%). A run-up that hasn't crashed yet earns half. |
+| Market-cap swing | 20 | 2-year market-cap high / low on a log scale (full credit at 6x). BSE-only stocks have no market-cap history, so their split-adjusted price is used. |
+| Circuits | 15 | Recency-weighted count of upper/lower circuits, plus the strongest run of same-direction circuits on consecutive trading days. Both are weighted by price band (2% / 5% / 10% / 20%), so 20% circuits count most. |
+| Crash under way | 10 | Fall from the 60-day high (full at −50%) and the loss from lower circuits in a row in the last month (full at −36%, i.e. two 20% circuits). |
+| Volume & delivery | 10 | Days with volume 5x+ the stock's 120-day median (log scale), and rallies (+5% days) where delivery % is far below the stock's usual. |
+| Exchange surveillance | 10 | NSE's own measures today: GSM, ASM (long/short term), ESM, BE/BZ, unsolicited-SMS and social-media alerts, pledged/encumbered promoter shares, insolvency, very few traders. |
 | Price vs fundamentals | 10 | Price far ahead of the business: almost no sales or market cap ≥ 20x sales, PE > 3x the industry's, a 50%+ 6-month rally while loss-making or profits falling, profit not backed by cash flow, price-to-book > 15. From `inputs/fundamentals.csv`. |
-| Exchange surveillance | 10 | NSE's own measures today, from its daily surveillance-indicator file: GSM, ASM (long/short term), ESM, BE/BZ, unsolicited-SMS and social-media alerts, pledged/encumbered promoter shares, insolvency, very few traders. |
+| Size | 5 | Micro-cap (< ₹100 / 500 / 1,000 Cr), penny price (< ₹10 / 20), SME platform. |
+
+Promoter selling and holding are shown on the stock page but **not scored**: the filings need manual downloads.
 
 **Recent behaviour counts more:** the last 12 months count fully, 1–2 years ago half, and older events a quarter.
 **Prices are adjusted for splits, bonuses and consolidations** from NSE's corporate-action lists (the `bc` file in each
@@ -64,7 +66,7 @@ really gapped by about that factor on the ex-date. As a safety net, an overnight
 **Every stock gets plain-English reasons**, for example "Price rose 3.1x in ~4 months to a peak in Jun 2026, then fell 62%"
 or "17 upper circuits in a row (Jan 2026)".
 
-**Risk levels are relative**, so the list stays focused: the top 2% of stocks are **CRITICAL** (minimum score 40),
+**Risk levels are relative** (NSE and BSE-only stocks ranked separately), so the list stays focused: the top 2% of stocks are **CRITICAL** (minimum score 40),
 the next 8% **HIGH** (25+), the next 20% **MEDIUM** (12+), and the rest **LOW**. Each day's ranking is saved in
 `store/scores/`, and the site shows which stocks are newly flagged since the previous update.
 
