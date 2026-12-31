@@ -57,7 +57,7 @@ ACGL,Automobile Corporation of Goa Limited,EQ,INE451C01013
 ACI,Archean Chemical Industries Limited,EQ,INE128X01021
 ACL,Andhra Cements Limited,EQ,INE666E01020
 ACMESOLAR,Acme Solar Holdings Limited,EQ,INE622W01025
-ACOL,Aditya Creative Ornaments Limited,ST,INE1V0J01013
+ACOL,Aditya Creative Ornaments Limited,SM,INE1V0J01013
 ACSTECH,ACS Technologies Limited,EQ,INE366C01021
 ACTIVEINFR,Active Infrastructures Limited,SM,INE0KLO01025
 ACUTAAS,Acutaas Chemicals Limited,EQ,INE00FF01025
@@ -230,7 +230,7 @@ AQYLON,Aqylon Nexus Limited,BE,INE416A01051
 ARABIAN,Arabian Petroleum Limited,ST,INE08NJ01024
 ARCHIDPLY,Archidply Industries Limited,EQ,INE877I01016
 ARCHIES,Archies Limited,EQ,INE731A01020
-ARCIIL,ARC Insulation & Insulators Limited,SM,INE0YDV01010
+ARCIIL,ARC Insulation & Insulators Limited,ST,INE0YDV01010
 ARCIL,Asset Reconstruction Company (India) Limited,EQ,INE148G01016
 ARCL,ARCL Organics Limited,EQ,INE372M01010
 ARCOTECH,Arcotech Limited,EQ,INE574I01035
@@ -549,7 +549,7 @@ CARRARO,Carraro India Limited,EQ,INE0V7W01012
 CARTRADE,Cartrade Tech Limited,EQ,INE290S01011
 CARYSIL,CARYSIL LIMITED,EQ,INE482D01024
 CASTROLIND,Castrol India Limited,EQ,INE172A01027
-CBAZAAR,Net Avenue Technologies Limited,SM,INE518X01015
+CBAZAAR,Net Avenue Technologies Limited,ST,INE518X01015
 CCAVENUE,AvenuesAI Limited,EQ,INE483S01038
 CCCL,Consolidated Construction Consortium Limited,EQ,INE429I01024
 CCHHL,Country Club Hospitality & Holidays Limited,EQ,INE652F01027
@@ -3235,7 +3235,7 @@ WINSOL,Winsol Engineers Limited,SM,INE0S3D01016
 WIPL,The Western India Plywoods Limited,EQ,INE215F01023
 WIPRO,Wipro Limited,EQ,INE075A01022
 WOCKPHARMA,Wockhardt Limited,EQ,INE049B01025
-WOL3D,Wol 3D India Limited,SM,INE0OO201011
+WOL3D,Wol 3D India Limited,ST,INE0OO201011
 WOMANCART,Womancart Limited,SM,INE0Q9601016
 WONDERLA,Wonderla Holidays Limited,EQ,INE066O01014
 WORTHPERI,Worth Peripherals Limited,EQ,INE196Y01018
