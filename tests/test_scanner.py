@@ -14,7 +14,7 @@ from openpyxl import load_workbook
 
 from scanner import nse
 from scanner import fundamentals as fx
-from scanner.analysis import (adjust_prices, analyze_all, factor_circuits, factor_crash_now, real_circuits, factor_mcap, factor_fundamentals, factor_promoter,
+from scanner.analysis import (adjust_prices, analyze_all, factor_circuits, factor_crash_now, real_circuits, circuit_streaks, factor_mcap, factor_fundamentals, factor_promoter,
                               factor_pump_dump, factor_size, factor_surveillance, factor_volume, load_fundamentals,
                               load_fundamentals_table, one_row_per_day)
 from scanner.config import load_config
@@ -274,7 +274,7 @@ def test_pump_under_way_and_flat_price_circuits():
     assert factor_crash_now(wobble, days[-1], idx, 10, CFG)[1]["upper_streak_gain_pct"] < 6
 
 
-def test_flexible_band_hits_are_not_circuits():
+def test_flexible_band_hits_follow_the_price():
     """F&O stocks have no fixed band: NSE listed CUPID as an 'upper' hit on two days it crashed (Dec 2026)."""
     g = pd.DataFrame([
         ("L", 20.0, 90.0, 80.0, 80.0, 100.0),           # real 20% lower circuit
@@ -282,7 +282,16 @@ def test_flexible_band_hits_are_not_circuits():
         ("H", 0.0, 292.05, 198.15, 198.15, 292.05),     # CUPID 31 Dec 2026
         ("H", 0.0, 102.0, 97.0, 98.0, 100.0),           # +2% by chance, but traded 3% down: no 2% band
     ], columns=["band", "x", "high", "low", "close", "prev_close"]).assign(symbol="CUPID")
-    assert list(real_circuits(g)) == ["L", "", "", ""]
+    flag, band = real_circuits(g)
+    assert list(flag) == ["L", "L", "L", ""]                                 # the crash days are lower circuits
+    assert list(band[1:3]) == [0, 0]
+    g = g.iloc[1:3].assign(circuit_band=band, date=_calendar(2))
+    g["band"] = flag
+    st = circuit_streaks(g, {d: i for i, d in enumerate(g["date"])})
+    gap = pd.DataFrame([("", 215.0, 210.0, 212.76, 212.0), ("H", 29.72, 26.90, 29.72, 212.76)],       # demerger
+                       columns=["band", "high", "low", "close", "prev_close"]).assign(symbol="X")
+    assert list(real_circuits(gap)[0]) == ["", ""]
+    assert list(st["run"]) == [1, 2] and 1 - np.exp(-st["move"].iloc[-1]) == pytest.approx(1 - 198.15 / 379.30)
 
 
 def test_size():

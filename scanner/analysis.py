@@ -168,15 +168,22 @@ def factor_pump_dump(g: pd.DataFrame, asof: pd.Timestamp, w: float, cfg: dict) -
 CIRCUIT_BANDS = np.array([2, 5, 10, 20])
 
 
-def real_circuits(g: pd.DataFrame) -> pd.Series:
-    """The band flags that are real fixed-band circuits; the rest become ''.
+FLEXIBLE = 0        # band code for a stock without a fixed band (F&O stocks)
+FLEX_FIRST = 10     # F&O stocks: trading first halts at 10% from the previous close, then the band is widened
+
+
+def real_circuits(g: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
+    """(flag, band): NSE's band hits with the right direction, and '' where the hit wasn't a circuit.
 
     NSE's band-hit file also lists stocks without a fixed band (F&O stocks, ETFs) when their flexible band is
-    touched or moved, even as an upper hit on a day the stock crashed. A real circuit has the day's high (low)
-    exactly 2, 5, 10 or 20% from the previous close, and nothing traded beyond that band on the other side."""
-    flag = g["band"]
+    touched or moved, even as an upper hit on a day the stock crashed. So:
+    * a fixed-band circuit has the day's high (low) exactly 2, 5, 10 or 20% from the previous close, and nothing
+      traded beyond that band on the other side;
+    * any other hit counts only if the price really went 10%+ from the previous close, in the direction it moved
+      (band FLEXIBLE); otherwise it is dropped."""
+    flag, band = g["band"].copy(), pd.Series(np.nan, index=g.index)
     if "prev_close" not in g or str(g["symbol"].iloc[0]).startswith("BSE:"):
-        return flag                                     # BSE-only circuits are already detected from exact bands
+        return flag, band                               # BSE-only circuits are already detected from exact bands
     pc = g["prev_close"].astype(float).to_numpy()
     with np.errstate(divide="ignore", invalid="ignore"):
         up = (g["high"].to_numpy(dtype=float) / pc - 1) * 100
@@ -184,11 +191,17 @@ def real_circuits(g: pd.DataFrame) -> pd.Series:
         tick = np.maximum(0.1, 5 / pc)                  # price-tick rounding (Rs 0.05), in % of the price
     is_up = (flag == "H").to_numpy()
     hit, other = np.where(is_up, up, dn), np.where(is_up, dn, up)
-    ok = ~(pc > 0)                                      # can't check without a previous close: keep
+    fixed = ~(pc > 0)                                   # can't check without a previous close: keep
     for b in CIRCUIT_BANDS:
         tol = np.minimum(tick, b * 0.5)
-        ok |= (np.abs(hit - b) <= tol) & (other <= b + tol)
-    return flag.where(ok, "")
+        fixed |= (np.abs(hit - b) <= tol) & (other <= b + tol)
+    # listing days, split/bonus ex-dates and demerger-sized gaps (beyond +/-40%) aren't trading moves
+    f = g["adj_factor"].to_numpy(dtype=float) if "adj_factor" in g else np.ones(len(g))
+    ex_date = np.r_[True, ~np.isclose(f[1:], f[:-1])] | (np.abs(g["close"].to_numpy(dtype=float) / pc - 1) > 0.4)
+    flex = flag.isin(["H", "L"]).to_numpy() & ~fixed & ~ex_date & (np.fmax(up, dn) >= FLEX_FIRST)
+    out = np.where(fixed, flag, np.where(flex, np.where(up > dn, "H", "L"), ""))
+    band[flex] = FLEXIBLE
+    return pd.Series(out, index=g.index), band
 
 
 def circuit_streaks(g: pd.DataFrame, day_index: dict) -> pd.DataFrame:
@@ -202,15 +215,18 @@ def circuit_streaks(g: pd.DataFrame, day_index: dict) -> pd.DataFrame:
     The band isn't in NSE's file, so it is read from the day's high (low) against the previous close."""
     h = g[g["band"].isin(["H", "L"])]
     prev = h["prev_close"].astype(float) if "prev_close" in h else pd.Series(np.nan, index=h.index)
+    known = h["circuit_band"] if "circuit_band" in h else pd.Series(np.nan, index=h.index)
     rows, last_i, last_f, run, move, bands = [], None, None, 0, 0.0, []
-    for ts, flag, hi, lo, close, pc in zip(h["date"], h["band"], h["high"], h["low"], h["close"], prev):
+    for ts, flag, hi, lo, close, pc, kb in zip(h["date"], h["band"], h["high"], h["low"], h["close"], prev, known):
         pct = abs((hi if flag == "H" else lo) / pc - 1) * 100 if pc and pc > 0 else np.nan
+        flex = kb == FLEXIBLE
         b = int(CIRCUIT_BANDS[np.abs(CIRCUIT_BANDS - pct).argmin()]) if pct == pct else 5
+        size = min(pct, 95.0) if flex else b                              # flexible band: how far it really went
         i = day_index[ts]
         if not (last_i is not None and i - last_i == 1 and flag == last_f):
             run, move, bands = 0, 0.0, []
-        run, bands = run + 1, bands + [b]
-        full = float(np.log1p(b / 100) if flag == "H" else -np.log1p(-b / 100))
+        run, bands = run + 1, bands + [FLEXIBLE if flex else b]
+        full = float(np.log1p(size / 100) if flag == "H" else -np.log1p(-size / 100))
         part = float(np.log(close / pc)) * (1 if flag == "H" else -1) / full if pct == pct and close > 0 else 1.0
         real = _clip01(part)
         move += full * max(-1.0, min(1.0, part))                          # net: days that closed back down subtract
@@ -221,6 +237,8 @@ def circuit_streaks(g: pd.DataFrame, day_index: dict) -> pd.DataFrame:
 
 def band_text(bands: list) -> str:
     """'20% band', or '20%, 20%, 10% and 10% bands' for a short streak whose band changed."""
+    if FLEXIBLE in bands:
+        return "flexible F&O band" if len(set(bands)) == 1 else "fixed, then flexible F&O band"
     if len(set(bands)) == 1:
         return f"{bands[0]}% band"
     if len(bands) <= 5:
@@ -259,7 +277,7 @@ def factor_circuits(g: pd.DataFrame, asof: pd.Timestamp, day_index: dict, w: flo
     elif det["total"] >= 10:
         reasons.append((total_pts, f"{det['total']} circuits in the last 5 years, none in the last 12 months"))
     n, f, bands = int(st["run"][j]), st["flag"][j], st["bands"][j]
-    if (n >= 3 or (n == 2 and max(bands) == 20)) and st["move"][j] >= 0.05:   # not a flat price touching its band
+    if (n >= 3 or (n == 2 and (max(bands) == 20 or FLEXIBLE in bands))) and st["move"][j] >= 0.05:   # not a flat price touching its band
         det["recent_streak"] = n
         reasons.append((streak_pts, f"{n} {'upper' if f == 'H' else 'lower'} circuits in a row ({band_text(bands)}, {_month(st['date'][j])})"))
     return total_pts + streak_pts, det, reasons
@@ -610,7 +628,7 @@ def score_stock(g: pd.DataFrame, asof: pd.Timestamp, day_index: dict, promoter: 
                 trades: dict | None = None, fund: dict | None = None) -> dict:
     W = cfg["weights"]
     g = adjust_prices(g, actions)
-    g["band"] = real_circuits(g)
+    g["band"], g["circuit_band"] = real_circuits(g)
     series = g["series"].iloc[-1]
     m_rows = g.dropna(subset=["mcap_cr"])
     cur_mcap = float(m_rows["mcap_cr"].iloc[-1]) if len(m_rows) and (asof - m_rows["date"].iloc[-1]).days <= 30 else None
